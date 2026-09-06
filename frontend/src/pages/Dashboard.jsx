@@ -409,6 +409,12 @@ export function Dashboard() {
                 Recent Trips
               </h2>
             </div>
+            <Link
+              to="/trips/history"
+              className="text-xs font-bold text-[#1a73e8] hover:text-[#1557d0] transition-colors"
+            >
+              View Full History →
+            </Link>
           </div>
 
           {filteredRecentTrips.length === 0 ? (

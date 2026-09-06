@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import useAuthStore from './store/authStore.js';
 
@@ -10,6 +10,8 @@ import GroupDetails from './pages/GroupDetails.jsx';
 import CreateTrip from './pages/CreateTrip.jsx';
 import TripDashboard from './pages/TripDashboard.jsx';
 import Settings from './pages/Settings.jsx';
+
+const TripHistory = lazy(() => import('./pages/TripHistory.jsx'));
 
 function ProtectedRoute({ children }) {
   const { isAuthenticated, isLoading } = useAuthStore();
@@ -72,6 +74,22 @@ export function App() {
               element={
                 <ProtectedRoute>
                   <CreateTrip />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/trips/history"
+              element={
+                <ProtectedRoute>
+                  <Suspense
+                    fallback={
+                      <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center bg-[#f8f9fa] text-[#5f6368]">
+                        <div className="w-8 h-8 border-4 border-[#1a73e8] border-t-transparent rounded-full animate-spin" />
+                      </div>
+                    }
+                  >
+                    <TripHistory />
+                  </Suspense>
                 </ProtectedRoute>
               }
             />

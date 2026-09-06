@@ -28,6 +28,7 @@ export function TripDashboard() {
   } = useTripStore();
 
   const { user } = useAuthStore();
+  const isDemoModeEnabled = import.meta.env.VITE_DEMO_MODE === 'true';
   const [showSimPanel, setShowSimPanel] = useState(true);
 
   // Hook real-time websocket and GPS tracking
@@ -141,7 +142,7 @@ export function TripDashboard() {
       </div>
 
       {/* DEMO CONTROLLER - Centered at bottom */}
-      {showSimPanel && (
+      {isDemoModeEnabled && showSimPanel && (
         <div className="absolute bottom-5 left-1/2 transform -translate-x-1/2 z-20 pointer-events-auto">
           <DemoController />
         </div>
@@ -152,7 +153,7 @@ export function TripDashboard() {
 
       {/* 8. FLOATING MAP ACTION CONTROLS (Right side) */}
       <FloatingMapControls
-        showSimPanel={showSimPanel}
+        showSimPanel={isDemoModeEnabled && showSimPanel}
         setShowSimPanel={setShowSimPanel}
       />
     </div>

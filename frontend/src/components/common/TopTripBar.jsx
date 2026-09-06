@@ -21,7 +21,8 @@ export function TopTripBar({ onStartTrip, onEndTrip }) {
     isDrawerOpen,
     setDrawerOpen,
     activeDrawerTab,
-    setActiveDrawerTab
+    setActiveDrawerTab,
+    offlineQueueCount
   } = useTripStore();
 
   const { user } = useAuthStore();
@@ -69,6 +70,15 @@ export function TopTripBar({ onStartTrip, onEndTrip }) {
             {isActive ? <span className="w-1.5 h-1.5 rounded-full bg-[#137333] animate-pulse"></span> : null}
             {isActive ? 'LIVE' : trip.status}
           </span>
+          {offlineQueueCount > 0 && (
+            <span
+              title={`${offlineQueueCount} unsent location ping(s) saved locally`}
+              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#fef7e0] border border-[#f9ab00] text-[#b06000] shrink-0"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-[#f9ab00] animate-pulse" />
+              Offline · {offlineQueueCount} queued
+            </span>
+          )}
         </div>
 
         {/* Clustered Group ETA */}

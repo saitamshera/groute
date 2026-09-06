@@ -198,6 +198,7 @@ export function DemoController() {
     const socket = getSocket();
 
     simulatedMembers.forEach((member) => {
+      const simulatedUserId = member.isCurrentUser ? 'sim-current-user' : member.id;
       let speed = member.baseSpeed + (Math.random() * 6 - 3);
       let offset = member.offset;
 
@@ -232,8 +233,8 @@ export function DemoController() {
         const dest = mPolylineData[mPolylineData.length - 1];
         socket.emit('location:update', {
           tripId: trip.id,
-          isSimulated: !member.isCurrentUser,
-          simulatedUserId: member.id,
+          isSimulated: true,
+          simulatedUserId,
           simulatedUserName: member.name,
           simulatedUserImage: member.img,
           latitude: dest.lat + (Math.random() * 0.002 - 0.001),
@@ -251,8 +252,8 @@ export function DemoController() {
         const dest = mPolylineData[mPolylineData.length - 1];
         socket.emit('location:update', {
           tripId: trip.id,
-          isSimulated: !member.isCurrentUser,
-          simulatedUserId: member.id,
+          isSimulated: true,
+          simulatedUserId,
           simulatedUserName: member.name,
           simulatedUserImage: member.img,
           latitude: dest.lat,
@@ -274,8 +275,8 @@ export function DemoController() {
           const simulatedTimestamp = forceAmanLong ? Date.now() - 660000 : Date.now();
           socket.emit('location:update', {
             tripId: trip.id,
-            isSimulated: !member.isCurrentUser,
-            simulatedUserId: member.id,
+            isSimulated: true,
+            simulatedUserId,
             simulatedUserName: member.name,
             simulatedUserImage: member.img,
             latitude: murthal.lat,
@@ -310,8 +311,8 @@ export function DemoController() {
 
       socket.emit('location:update', {
         tripId: trip.id,
-        isSimulated: !member.isCurrentUser,
-        simulatedUserId: member.id,
+        isSimulated: true,
+        simulatedUserId,
         simulatedUserName: member.name,
         simulatedUserImage: member.img,
         latitude: coords.lat,

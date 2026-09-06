@@ -126,7 +126,7 @@ npm run install:all
 PORT=5000
 NODE_ENV=development
 CLIENT_URL=http://localhost:5173
-JWT_SECRET=super_secret_grouproute_jwt_key_2026
+JWT_SECRET=replace-with-a-long-random-secret
 DATABASE_URL=postgresql://postgres:postgres@localhost:5432/grouproute
 REDIS_URL=redis://localhost:6379
 GOOGLE_MAPS_API_KEY=

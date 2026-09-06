@@ -7,3 +7,4 @@ npm-debug.log*
 dist/
 build/
 coverage/
+backend/data/local_db.json

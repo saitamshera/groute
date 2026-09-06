@@ -269,6 +269,7 @@ export const useTripStore = create((set, get) => ({
   isSharingLocation: true,
   isLoadingTrip: true,
   connectionStatus: 'connected',
+  offlineQueueCount: 0,
 
   // Map camera focus & coordination state
   mapFocus: null, // { lat, lng, zoom, fitGroup, targetId, timestamp }
@@ -581,6 +582,7 @@ export const useTripStore = create((set, get) => ({
   setSimulationSpeed: (speed) => set({ simulationSpeed: speed }),
   setSimulationScenario: (scenario) => set({ simulationScenario: scenario }),
   setConnectionStatus: (status) => set({ connectionStatus: status }),
+  setOfflineQueueCount: (count) => set({ offlineQueueCount: count }),
 
   resetTrip: () => set({
     trip: null,
@@ -599,7 +601,8 @@ export const useTripStore = create((set, get) => ({
     selectedPOI: null,
     activeAlert: null,
     mapFocus: null,
-    isSimulationActive: false
+    isSimulationActive: false,
+    offlineQueueCount: 0
   })
 }));
 

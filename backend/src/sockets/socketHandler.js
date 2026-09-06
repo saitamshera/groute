@@ -3,7 +3,25 @@ import db from '../models/db.js';
 import redisStore from '../services/redisStore.js';
 import eventEngine from '../services/eventEngine.js';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_grouproute_jwt_key_2026_change_in_prod';
+const JWT_SECRET = process.env.JWT_SECRET;
+
+if (!JWT_SECRET) {
+  throw new Error('JWT_SECRET must be configured before starting GroupRoute.');
+}
+const isDemoModeEnabled = () => process.env.DEMO_MODE === 'true';
+
+function getAuthorizedTrip(socket, tripId) {
+  if (!tripId || socket.currentTripId !== tripId) return null;
+
+  const trip = db.tables.get('trips').find(t => t.id === tripId);
+  if (!trip || trip.status !== 'ACTIVE') return null;
+
+  const isGroupMember = db.tables.get('group_members').some(
+    member => member.group_id === trip.group_id && member.user_id === socket.user.id
+  );
+
+  return isGroupMember ? trip : null;
+}
 
 export function setupSockets(io) {
   // Authentication Middleware for Socket.IO
@@ -132,16 +150,54 @@ export function setupSockets(io) {
       try {
         const { tripId, latitude, longitude, accuracy = 10, speed = 0, heading = 0, timestamp = Date.now(), isSimulated = false, simulatedUserId, simulatedUserName, simulatedUserImage } = payload;
 
-        if (!tripId || latitude === undefined || longitude === undefined) {
+        const numericLatitude = Number(latitude);
+        const numericLongitude = Number(longitude);
+        const numericAccuracy = Number(accuracy);
+        const numericSpeed = Number(speed);
+        const numericHeading = Number(heading);
+        const numericTimestamp = Number(timestamp);
+
+        if (!getAuthorizedTrip(socket, tripId)) {
+          socket.emit('error', { message: 'Unauthorized location update.' });
           return;
         }
 
-        // Validate coordinate bounds
-        if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+        if (
+          !Number.isFinite(numericLatitude) || !Number.isFinite(numericLongitude) ||
+          !Number.isFinite(numericAccuracy) || !Number.isFinite(numericSpeed) ||
+          !Number.isFinite(numericHeading) || !Number.isFinite(numericTimestamp) ||
+          numericLatitude < -90 || numericLatitude > 90 ||
+          numericLongitude < -180 || numericLongitude > 180 ||
+          numericAccuracy < 0 || numericSpeed < 0 || numericTimestamp <= 0
+        ) {
+          socket.emit('error', { message: 'Invalid location update.' });
+          return;
+        }
+
+        if (!isSimulated && numericTimestamp > Date.now() + 60_000) {
+          socket.emit('error', { message: 'Location timestamp cannot be in the future.' });
+          return;
+        }
+
+        if (isSimulated && !isDemoModeEnabled()) {
+          socket.emit('error', { message: 'Simulation is disabled.' });
           return;
         }
 
         const effectiveUserId = isSimulated && simulatedUserId ? simulatedUserId : user.id;
+
+        const tripMember = db.tables.get('trip_members').find(
+          member => member.trip_id === tripId && member.user_id === user.id
+        );
+        if (!tripMember || tripMember.location_sharing === false) {
+          socket.emit('error', { message: 'Location sharing is disabled for this trip.' });
+          return;
+        }
+
+        if (isSimulated && (typeof simulatedUserId !== 'string' || !simulatedUserId.startsWith('sim-'))) {
+          socket.emit('error', { message: 'Invalid simulated user.' });
+          return;
+        }
 
         // If simulated user doesn't exist in users table, insert a temporary record so foreign keys resolve
         if (isSimulated && simulatedUserId) {
@@ -161,45 +217,16 @@ export function setupSockets(io) {
         const result = await eventEngine.processLocationUpdate({
           tripId,
           userId: effectiveUserId,
-          latitude: parseFloat(latitude),
-          longitude: parseFloat(longitude),
-          accuracy: parseFloat(accuracy),
-          speed: parseFloat(speed),
-          heading: parseFloat(heading),
-          timestamp: timestamp || Date.now()
+          latitude: numericLatitude,
+          longitude: numericLongitude,
+          accuracy: numericAccuracy,
+          speed: numericSpeed,
+          heading: numericHeading,
+          timestamp: numericTimestamp
         });
 
-        const roomName = `trip:${tripId}`;
-
-        // Broadcast single location update
-        io.to(roomName).emit('location:update', {
-          location: result.updatedLocation,
-          allLocations: result.allLocations
-        });
-
-        // Broadcast group state (center, ETA)
-        io.to(roomName).emit('trip:state', {
-          groupCenter: result.groupCenter,
-          groupEta: result.groupEta
-        });
-
-        // Broadcast any generated travel events (Stop Started/Ended, Split, Rejoin)
-        if (result.events && result.events.length > 0) {
-          for (const ev of result.events) {
-            io.to(roomName).emit('trip:event', ev);
-
-            if (ev.event_type === 'STOP_STARTED') {
-              io.to(roomName).emit('stop:started', ev);
-            } else if (ev.event_type === 'STOP_ENDED') {
-              io.to(roomName).emit('stop:ended', ev);
-            } else if (ev.event_type === 'MEMBER_FELL_BEHIND' || ev.event_type === 'GROUP_SPLIT') {
-              io.to(roomName).emit('member:behind', ev);
-              io.to(roomName).emit('group:split', ev);
-            } else if (ev.event_type === 'MEMBER_REJOINED') {
-              io.to(roomName).emit('member:rejoined', ev);
-            }
-          }
-        }
+        // Broadcast via reusable telemetry broadcaster
+        broadcastTripTelemetry(io, tripId, result, result.events);
       } catch (err) {
         console.error('[Socket] location:update error:', err.message);
       }
@@ -207,7 +234,10 @@ export function setupSockets(io) {
 
     // Handle Location Sharing Toggle ON
     socket.on('location:sharing:start', async ({ tripId }) => {
-      if (!tripId) return;
+      if (!getAuthorizedTrip(socket, tripId)) {
+        socket.emit('error', { message: 'Unauthorized location sharing update.' });
+        return;
+      }
       db.tables.update('trip_members', tm => tm.trip_id === tripId && tm.user_id === user.id, {
         location_sharing: true,
         sharing_started_at: new Date().toISOString()
@@ -233,7 +263,10 @@ export function setupSockets(io) {
 
     // Handle Location Sharing Toggle OFF
     socket.on('location:sharing:stop', async ({ tripId }) => {
-      if (!tripId) return;
+      if (!getAuthorizedTrip(socket, tripId)) {
+        socket.emit('error', { message: 'Unauthorized location sharing update.' });
+        return;
+      }
       db.tables.update('trip_members', tm => tm.trip_id === tripId && tm.user_id === user.id, {
         location_sharing: false,
         sharing_ended_at: new Date().toISOString()
@@ -272,4 +305,50 @@ export function setupSockets(io) {
   });
 }
 
+/**
+ * Reusable broadcast function for trip telemetry updates.
+ * Dispatches location:update, trip:state, and generated travel events (stops, splits, rejoins, arrivals)
+ * to the trip room.
+ */
+export function broadcastTripTelemetry(io, tripId, result, events = []) {
+  if (!io || !tripId || !result) return;
+  const roomName = `trip:${tripId}`;
+
+  // Broadcast single location update
+  if (result.updatedLocation && result.allLocations) {
+    io.to(roomName).emit('location:update', {
+      location: result.updatedLocation,
+      allLocations: result.allLocations
+    });
+  }
+
+  // Broadcast group state (center, ETA)
+  if (result.groupCenter !== undefined) {
+    io.to(roomName).emit('trip:state', {
+      groupCenter: result.groupCenter,
+      groupEta: result.groupEta
+    });
+  }
+
+  // Broadcast any generated travel events (Stop Started/Ended, Split, Rejoin, Arrived)
+  const evList = events && events.length > 0 ? events : (result.events || []);
+  if (evList.length > 0) {
+    for (const ev of evList) {
+      io.to(roomName).emit('trip:event', ev);
+
+      if (ev.event_type === 'STOP_STARTED') {
+        io.to(roomName).emit('stop:started', ev);
+      } else if (ev.event_type === 'STOP_ENDED') {
+        io.to(roomName).emit('stop:ended', ev);
+      } else if (ev.event_type === 'MEMBER_FELL_BEHIND' || ev.event_type === 'GROUP_SPLIT') {
+        io.to(roomName).emit('member:behind', ev);
+        io.to(roomName).emit('group:split', ev);
+      } else if (ev.event_type === 'MEMBER_REJOINED') {
+        io.to(roomName).emit('member:rejoined', ev);
+      }
+    }
+  }
+}
+
 export default setupSockets;
+

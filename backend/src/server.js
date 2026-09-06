@@ -54,6 +54,7 @@ const io = new SocketIOServer(server, {
 
 // Attach socket IO handlers
 setupSockets(io);
+app.set('io', io);
 
 // Healthcheck endpoint
 app.get('/api/health', (req, res) => {

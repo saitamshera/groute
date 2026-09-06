@@ -22,6 +22,7 @@ function getMemberBuffer(tripId, userId) {
       isArrivedEmitted: false,
       arrivedAt: null,
       splitCandidateStartTime: null,
+      rejoinCandidateStartTime: null,
       isSplitAlerted: false,
       lastEmittedRejoinTime: 0,
       isOffRoute: false
@@ -53,6 +54,8 @@ export const eventEngine = {
     const longStopTimeThreshold = parseInt(process.env.LONG_STOP_THRESHOLD_MS || '600000', 10); // 10 minutes default
     const splitDistanceThreshold = parseFloat(process.env.SPLIT_DISTANCE_KM || '5.0');
     const rejoinDistanceThreshold = parseFloat(process.env.REJOIN_DISTANCE_KM || '2.0');
+    const splitDetectionTimeMs = parseInt(process.env.SPLIT_DETECTION_TIME_MS || '20000', 10);
+    const rejoinDetectionTimeMs = parseInt(process.env.REJOIN_DETECTION_TIME_MS || '20000', 10);
     const arrivalRadiusKm = parseFloat(process.env.ARRIVAL_RADIUS_KM || '0.5'); // 500 meters
 
     // 2. Accuracy sanity check
@@ -349,12 +352,11 @@ export const eventEngine = {
     }
 
     // Total route distance for progress computation
-    const totalTripKm = haversineDistanceKm(
-      trip.origin_lat || 28.6315,
-      trip.origin_lng || 77.2167,
-      trip.destination_lat || 32.2396,
-      trip.destination_lng || 77.1887
-    );
+    const hasTripCoordinates = [trip.origin_lat, trip.origin_lng, trip.destination_lat, trip.destination_lng]
+      .every(Number.isFinite);
+    const totalTripKm = hasTripCoordinates
+      ? haversineDistanceKm(trip.origin_lat, trip.origin_lng, trip.destination_lat, trip.destination_lng)
+      : 0;
     const progressPct = totalTripKm > 0
       ? Math.max(0, Math.min(100, Math.round(((totalTripKm - distToDestinationKm) / totalTripKm) * 100)))
       : 0;
@@ -430,54 +432,72 @@ export const eventEngine = {
           // Group Split / Falling Behind Detection
           if (distFromCentroidKm >= splitDistanceThreshold && !isLowAccuracy) {
             if (!memBuffer.isSplitAlerted) {
-              memBuffer.isSplitAlerted = true;
-              memBuffer.currentStatus = 'SPLIT';
-              loc.status = 'SPLIT';
+              if (!memBuffer.splitCandidateStartTime) {
+                memBuffer.splitCandidateStartTime = timestamp;
+              }
 
-              const splitEvent = {
-                id: uuidv4(),
-                trip_id: tripId,
-                user_id: loc.userId,
-                user_name: loc.userName,
-                user_image: loc.userImage,
-                event_type: 'MEMBER_FELL_BEHIND',
-                latitude: loc.latitude,
-                longitude: loc.longitude,
-                metadata: {
-                  distanceKm: loc.distanceFromGroupKm,
-                  message: `${loc.userName} is ${loc.distanceFromGroupKm} km behind the convoy`
-                },
-                created_at: new Date().toISOString()
-              };
-              db.tables.insert('trip_events', splitEvent);
-              generatedEvents.push(splitEvent);
+              if (timestamp - memBuffer.splitCandidateStartTime >= splitDetectionTimeMs) {
+                memBuffer.isSplitAlerted = true;
+                memBuffer.splitCandidateStartTime = null;
+                memBuffer.currentStatus = 'SPLIT';
+                loc.status = 'SPLIT';
+
+                const splitEvent = {
+                  id: uuidv4(),
+                  trip_id: tripId,
+                  user_id: loc.userId,
+                  user_name: loc.userName,
+                  user_image: loc.userImage,
+                  event_type: 'MEMBER_FELL_BEHIND',
+                  latitude: loc.latitude,
+                  longitude: loc.longitude,
+                  metadata: {
+                    distanceKm: loc.distanceFromGroupKm,
+                    message: `${loc.userName} is ${loc.distanceFromGroupKm} km behind the convoy`
+                  },
+                  created_at: new Date().toISOString()
+                };
+                db.tables.insert('trip_events', splitEvent);
+                generatedEvents.push(splitEvent);
+              }
             }
           } else if (distFromCentroidKm <= rejoinDistanceThreshold) {
             // Rejoin condition
             if (memBuffer.isSplitAlerted) {
-              memBuffer.isSplitAlerted = false;
-              memBuffer.lastEmittedRejoinTime = Date.now();
-              memBuffer.currentStatus = 'MOVING';
-              loc.status = 'REJOINED';
+              if (!memBuffer.rejoinCandidateStartTime) {
+                memBuffer.rejoinCandidateStartTime = timestamp;
+              }
 
-              const rejoinEvent = {
-                id: uuidv4(),
-                trip_id: tripId,
-                user_id: loc.userId,
-                user_name: loc.userName,
-                user_image: loc.userImage,
-                event_type: 'MEMBER_REJOINED',
-                latitude: loc.latitude,
-                longitude: loc.longitude,
-                metadata: {
-                  distanceKm: loc.distanceFromGroupKm,
-                  message: `${loc.userName} has rejoined the convoy`
-                },
-                created_at: new Date().toISOString()
-              };
-              db.tables.insert('trip_events', rejoinEvent);
-              generatedEvents.push(rejoinEvent);
+              if (timestamp - memBuffer.rejoinCandidateStartTime >= rejoinDetectionTimeMs) {
+                memBuffer.isSplitAlerted = false;
+                memBuffer.rejoinCandidateStartTime = null;
+                memBuffer.lastEmittedRejoinTime = Date.now();
+                memBuffer.currentStatus = 'MOVING';
+                loc.status = 'REJOINED';
+
+                const rejoinEvent = {
+                  id: uuidv4(),
+                  trip_id: tripId,
+                  user_id: loc.userId,
+                  user_name: loc.userName,
+                  user_image: loc.userImage,
+                  event_type: 'MEMBER_REJOINED',
+                  latitude: loc.latitude,
+                  longitude: loc.longitude,
+                  metadata: {
+                    distanceKm: loc.distanceFromGroupKm,
+                    message: `${loc.userName} has rejoined the convoy`
+                  },
+                  created_at: new Date().toISOString()
+                };
+                db.tables.insert('trip_events', rejoinEvent);
+                generatedEvents.push(rejoinEvent);
+              }
             }
+            memBuffer.splitCandidateStartTime = null;
+          } else {
+            memBuffer.splitCandidateStartTime = null;
+            memBuffer.rejoinCandidateStartTime = null;
           }
         }
 

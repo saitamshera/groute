@@ -55,8 +55,11 @@ async function runTests() {
   // Test 3: Stop Detection State Machine & Event Engine
   console.log('\n--- Test Suite 3: Location Intelligence & Stop Detection Engine ---');
   process.env.STOP_DETECTION_TIME_MS = '500'; // fast for testing
+  process.env.DEMO_MODE = 'true';
   process.env.SPLIT_DISTANCE_KM = '5.0';
   process.env.REJOIN_DISTANCE_KM = '2.0';
+  process.env.SPLIT_DETECTION_TIME_MS = '0';
+  process.env.REJOIN_DETECTION_TIME_MS = '0';
 
   // Create test user and trip
   const testUser = db.tables.insert('users', {

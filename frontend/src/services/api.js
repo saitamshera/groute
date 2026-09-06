@@ -48,7 +48,10 @@ export const api = {
   getTripStops: (tripId) => request(`/api/trips/${tripId}/stops`),
   getTripPOIs: (tripId) => request(`/api/trips/${tripId}/pois`),
   getTripLocations: (tripId) => request(`/api/trips/${tripId}/locations`),
-  getTripHistory: (tripId) => request(`/api/trips/${tripId}/location-history`),
+  getTripHistory: (tripId) => tripId ? request(`/api/trips/${tripId}/location-history`) : request('/api/trips/history'),
+  getTripStats: () => request('/api/trips/stats'),
+  getTripLocationHistory: (tripId) => request(`/api/trips/${tripId}/location-history`),
+  syncLocations: (tripId, locations) => request(`/api/trips/${tripId}/locations/sync`, { method: 'POST', body: JSON.stringify({ locations }) }),
 
   // Routes
   calculateRoute: (body) => request('/api/routes/calculate', { method: 'POST', body: JSON.stringify(body) }),

@@ -1,7 +1,11 @@
 import jwt from 'jsonwebtoken';
 import db from '../models/db.js';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_grouproute_jwt_key_2026_change_in_prod';
+const JWT_SECRET = process.env.JWT_SECRET;
+
+if (!JWT_SECRET) {
+  throw new Error('JWT_SECRET must be configured before starting GroupRoute.');
+}
 
 export function authenticateToken(req, res, next) {
   const authHeader = req.headers['authorization'];

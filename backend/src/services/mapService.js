@@ -2,6 +2,7 @@ import { haversineDistanceKm } from '../utils/geo.js';
 
 const geocodeCache = new Map();
 const poiCache = new Map();
+const isDemoModeEnabled = () => process.env.DEMO_MODE === 'true';
 
 // Known waypoint database for instant and realistic offline reverse geocoding
 const knownWaypoints = [
@@ -82,8 +83,8 @@ export const mapService = {
       }
     }
 
-    // Waypoint match fallback
-    const matched = knownWaypoints.find(w => w.name.toLowerCase().includes(cleanAddress.toLowerCase()));
+    // Fixed coordinates are available only for the explicitly enabled demo route.
+    const matched = isDemoModeEnabled() && knownWaypoints.find(w => w.name.toLowerCase().includes(cleanAddress.toLowerCase()));
     if (matched) {
       const result = {
         latitude: matched.lat,
@@ -143,7 +144,11 @@ export const mapService = {
       }
     }
 
-    // Match against known points database
+    if (!isDemoModeEnabled()) {
+      return 'Location unavailable';
+    }
+
+    // Demo-only match against known route points.
     let closest = null;
     let minDistance = Infinity;
 
@@ -160,7 +165,7 @@ export const mapService = {
       return closest;
     }
 
-    // Generic descriptive fallback
+    // Demo-only descriptive fallback
     const fallback = `Highway Point (${latitude.toFixed(3)}°N, ${longitude.toFixed(3)}°E)`;
     geocodeCache.set(cacheKey, fallback);
     return fallback;
@@ -170,10 +175,10 @@ export const mapService = {
    * Calculate Route Polyline & details between Origin and Destination via Geoapify
    */
   async calculateRoute(origin, destination) {
-    const originLat = typeof origin === 'object' ? origin.lat : 28.6315;
-    const originLng = typeof origin === 'object' ? origin.lng : 77.2167;
-    const destLat = typeof destination === 'object' ? destination.lat : 32.2396;
-    const destLng = typeof destination === 'object' ? destination.lng : 77.1887;
+    const originLat = typeof origin === 'object' ? origin.lat : null;
+    const originLng = typeof origin === 'object' ? origin.lng : null;
+    const destLat = typeof destination === 'object' ? destination.lat : null;
+    const destLng = typeof destination === 'object' ? destination.lng : null;
 
     const apiKey = getApiKey();
 
@@ -186,8 +191,8 @@ export const mapService = {
           const data = await response.json();
           if (data.features && data.features.length > 0) {
             const routeProps = data.features[0].properties;
-            const distKm = Math.round((routeProps.distance || 535000) / 1000);
-            const timeSec = routeProps.time || 41400;
+            const distKm = Math.round(routeProps.distance / 1000);
+            const timeSec = routeProps.time;
             const hours = Math.floor(timeSec / 3600);
             const mins = Math.round((timeSec % 3600) / 60);
 
@@ -203,19 +208,23 @@ export const mapService = {
           }
         }
       } catch (err) {
-        console.warn('[MapService] Geoapify Routing API failed, using calculated metrics:', err.message);
+        console.warn('[MapService] Geoapify Routing API failed:', err.message);
       }
     }
 
-    // Calculated standard road metrics
+    if (!isDemoModeEnabled() || !isValidCoordinate(originLat, originLng) || !isValidCoordinate(destLat, destLng)) {
+      return null;
+    }
+
+    // Demo-only approximate route metrics.
     const distanceKm = Math.round(haversineDistanceKm(originLat, originLng, destLat, destLng) * 1.25);
     const estimatedHours = Math.round(distanceKm / 45);
 
     return {
       distance: `${distanceKm} km`,
       duration: `${estimatedHours} hours`,
-      start_address: typeof origin === 'string' ? origin : 'New Delhi, India',
-      end_address: typeof destination === 'string' ? destination : 'Manali, Himachal Pradesh',
+      start_address: typeof origin === 'string' ? origin : 'Demo origin',
+      end_address: typeof destination === 'string' ? destination : 'Demo destination',
       start_location: { lat: originLat, lng: originLng },
       end_location: { lat: destLat, lng: destLng },
       waypoints: knownWaypoints.map(w => ({ lat: w.lat, lng: w.lng, name: w.name }))
@@ -341,7 +350,9 @@ export const mapService = {
       }
     }
 
-    // Curated corridor POI database fallback for NH44 / NH21 corridor (Murthal, Karnal, Ambala, Mandi, Manali)
+    if (!isDemoModeEnabled()) return [];
+
+    // Demo-only curated corridor POIs for NH44 / NH21.
     const corridorPOIs = [
       { name: 'HP Petrol Pump (Sukhdev Hub)', type: 'petrol', icon: '⛽', lat: 29.0270, lng: 77.0710, address: 'NH44, Murthal' },
       { name: 'IndianOil Fuel Station', type: 'petrol', icon: '⛽', lat: 29.0255, lng: 77.0690, address: 'Murthal Chowk' },
@@ -383,6 +394,8 @@ export const mapService = {
    * Search Route Corridor POIs along highway
    */
   async searchRouteCorridorPOIs(originLat, originLng, destLat, destLng) {
+    if (!isDemoModeEnabled()) return [];
+
     const defaultPOIs = [
       { id: 'poi-murthal-fuel', name: 'HP Petrol Pump (Sukhdev Hub)', type: 'FUEL', categoryText: 'Petrol Station', icon: '⛽', latitude: 29.0270, longitude: 77.0710, address: 'NH44 Murthal, Haryana' },
       { id: 'poi-murthal-hotel', name: 'Hotel Highway King', type: 'HOTEL', categoryText: 'Hotel', icon: '🏨', latitude: 29.0280, longitude: 77.0725, address: 'Murthal Corridor, Haryana' },
