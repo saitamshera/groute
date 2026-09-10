@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { haversineDistanceKm, haversineDistanceMeters, calculateCentroid } from '../src/utils/geo.js';
 import eventEngine from '../src/services/eventEngine.js';
 import mapService from '../src/services/mapService.js';
