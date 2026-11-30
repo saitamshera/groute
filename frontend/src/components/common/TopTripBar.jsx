@@ -1,15 +1,11 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import {
-  ArrowLeft,
-  Clock,
-  Play,
-  CheckCircle,
-  Users,
-  Navigation
-} from 'lucide-react';
+import { ArrowLeft, Play, AlertOctagon, Users, Check } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import useTripStore, { selectTravelers } from '../../store/tripStore.js';
 import useAuthStore from '../../store/authStore.js';
+import LiveEtaText from './LiveEtaText.jsx';
+import { getSocket } from '../../services/socket.js';
 
 export function TopTripBar({ onStartTrip, onEndTrip }) {
   const {
@@ -18,114 +14,194 @@ export function TopTripBar({ onStartTrip, onEndTrip }) {
     groupEta,
     members,
     liveLocations,
+    onlineUserIds,
+    connectionStatus,
     isDrawerOpen,
     setDrawerOpen,
     activeDrawerTab,
     setActiveDrawerTab,
     offlineQueueCount
-  } = useTripStore();
+  } = useTripStore(
+    useShallow((s) => ({
+      trip: s.trip,
+      isOwner: s.isOwner,
+      groupEta: s.groupEta,
+      members: s.members,
+      liveLocations: s.liveLocations,
+      onlineUserIds: s.onlineUserIds,
+      connectionStatus: s.connectionStatus,
+      isDrawerOpen: s.isDrawerOpen,
+      setDrawerOpen: s.setDrawerOpen,
+      activeDrawerTab: s.activeDrawerTab,
+      setActiveDrawerTab: s.setActiveDrawerTab,
+      offlineQueueCount: s.offlineQueueCount
+    }))
+  );
 
-  const { user } = useAuthStore();
+  const user = useAuthStore((s) => s.user);
+  const [sosSent, setSosSent] = useState(false);
 
   if (!trip) return null;
 
   const isActive = trip.status === 'ACTIVE';
-  const travelers = selectTravelers(members, liveLocations, user?.id);
-  const stoppedCount = travelers.filter(t => t.status === 'STOPPED' || t.status === 'POSSIBLE_STOP').length;
-  const splitCount = travelers.filter(t => t.status === 'SPLIT' || t.status === 'FALLING_BEHIND').length;
+  const isSolo = trip.tripType === 'solo' || trip.trip_type === 'solo' || !trip.group_id;
+  const travelers = selectTravelers(
+    members,
+    liveLocations,
+    user?.id,
+    trip?.destination,
+    onlineUserIds,
+    connectionStatus === 'connected'
+  );
 
-  const handleToggleDrawer = (tab = 'MEMBERS') => {
-    if (isDrawerOpen && activeDrawerTab === tab) {
+  const handleToggleDrawer = () => {
+    if (isDrawerOpen) {
       setDrawerOpen(false);
     } else {
-      setActiveDrawerTab(tab);
+      setActiveDrawerTab(activeDrawerTab || 'MEMBERS');
       setDrawerOpen(true);
     }
   };
 
+  const handleSos = () => {
+    if (!window.confirm('Send an SOS alert with your current location?')) return;
+    setSosSent(true);
+    setTimeout(() => setSosSent(false), 3000);
+    const myLoc = user?.id ? liveLocations[user.id] : null;
+    const emitSos = (lat, lng) => {
+      if (isSolo && lat && lng && navigator.clipboard) {
+        navigator.clipboard.writeText(`SOS Location: https://maps.google.com/?q=${lat},${lng}`).catch(() => {});
+      }
+      getSocket().emit('trip:sos', {
+        tripId: trip.id,
+        latitude: lat,
+        longitude: lng,
+        message: `${user?.name || 'A traveler'} needs help!`
+      });
+    };
+
+    if (myLoc?.latitude && myLoc?.longitude) {
+      emitSos(myLoc.latitude, myLoc.longitude);
+    } else if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => emitSos(pos.coords.latitude, pos.coords.longitude),
+        () => emitSos(null, null),
+        { timeout: 3000 }
+      );
+    } else {
+      emitSos(null, null);
+    }
+  };
+
   return (
-    <div className="absolute top-4 left-4 z-30 pointer-events-none flex items-center justify-between gap-3 max-w-[680px] w-[calc(100%-32px)]">
-      {/* Sleek Compact Google Maps Navigation Bar */}
-      <div className="pointer-events-auto flex items-center gap-2 bg-white p-1.5 rounded-[24px] shadow-[0_2px_4px_rgba(0,0,0,0.2)] hover:shadow-[0_4px_8px_rgba(0,0,0,0.15)] transition-shadow min-w-0 flex-1">
-        {/* Back Button */}
+    <div className="absolute top-3 left-3 right-3 sm:left-4 sm:right-auto z-30 pointer-events-none sm:max-w-[720px]">
+      <div className="pointer-events-auto h-12 bg-white rounded-full shadow-gmap px-1.5 sm:px-2.5 flex items-center gap-1 sm:gap-2 min-w-0">
+        {/* Back Button (>=44px tap target) */}
         <Link
           to="/dashboard"
           title="Back to Dashboard"
-          className="p-2 rounded-full text-[#5f6368] hover:text-[#202124] hover:bg-[#f1f3f4] transition-colors shrink-0"
+          aria-label="Back to Dashboard"
+          className="w-11 h-11 rounded-full flex items-center justify-center text-[#5F6368] hover:text-[#202124] hover:bg-[#F1F3F4] active:scale-[0.98] transition-all touch-manipulation shrink-0"
         >
-          <ArrowLeft className="w-4 h-4" />
+          <ArrowLeft className="w-[18px] h-[18px]" strokeWidth={1.75} />
         </Link>
 
-        {/* Route Title & Status */}
-        <div className="flex items-center gap-1.5 px-2 min-w-0 flex-1">
-          <Navigation className="w-3.5 h-3.5 text-[#1a73e8] shrink-0 transform -rotate-45 hidden xs:block" />
-          <span className="text-sm font-bold text-[#202124] truncate leading-tight">
+        {/* Trip Title */}
+        <div className="min-w-0 flex-1 flex items-center gap-2">
+          <span className="font-display text-xs xs:text-sm font-semibold text-[#202124] truncate">
             {trip.origin} → {trip.destination}
-          </span>
-          <span
-            className={`hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase shrink-0 ${
-              isActive ? 'text-[#137333]' : 'text-[#5f6368]'
-            }`}
-          >
-            {isActive ? <span className="w-1.5 h-1.5 rounded-full bg-[#137333] animate-pulse"></span> : null}
-            {isActive ? 'LIVE' : trip.status}
           </span>
           {offlineQueueCount > 0 && (
             <span
               title={`${offlineQueueCount} unsent location ping(s) saved locally`}
-              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#fef7e0] border border-[#f9ab00] text-[#b06000] shrink-0"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#FEF7E0] text-[#E37400] tabular-nums shrink-0"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-[#f9ab00] animate-pulse" />
-              Offline · {offlineQueueCount} queued
+              Offline · {offlineQueueCount}
             </span>
           )}
         </div>
 
-        {/* Clustered Group ETA */}
-        <div className="hidden md:flex items-center gap-1.5 px-3 py-1 rounded-full text-xs shrink-0 mr-1 bg-white">
-          <span className="text-[#5f6368] text-[10px] font-bold">ETA</span>
-          <span className="font-mono font-bold text-[#1a73e8] text-sm leading-none">
-            {groupEta?.formattedEta || '--:--'}
-          </span>
-          <Clock className="w-3.5 h-3.5 text-[#1a73e8] ml-0.5" />
+        <div className="h-5 w-px bg-[#E8EAED] shrink-0" />
+
+        {/* Group ETA (isolated 1s tick in LiveEtaText) */}
+        <div className="px-1 sm:px-2 shrink-0">
+          {groupEta?.formattedEta === 'Arrived' ? (
+            <span className="font-display text-xs sm:text-sm font-semibold tabular-nums whitespace-nowrap text-[#188038]">
+              Arrived
+            </span>
+          ) : (
+            <LiveEtaText
+              etaAt={groupEta?.etaAt}
+              isEstimate={groupEta?.isEstimate}
+              fallback="ETA unavailable"
+              className={`font-display text-xs sm:text-sm font-semibold tabular-nums whitespace-nowrap ${
+                groupEta?.etaAt ? 'text-[#188038]' : 'text-[#5F6368]'
+              }`}
+            />
+          )}
         </div>
 
-        {/* Owner Action Buttons */}
+        {/* Desktop Drawer Toggle / Solo Badge */}
+        <button
+          type="button"
+          onClick={handleToggleDrawer}
+          title={isSolo ? 'Toggle Trip Panel' : 'Toggle Travelers Panel'}
+          className="hidden md:flex items-center gap-1.5 px-2.5 h-9 rounded-full text-xs font-medium text-[#5F6368] hover:text-[#202124] hover:bg-[#F1F3F4] active:scale-[0.98] transition-all touch-manipulation shrink-0"
+        >
+          {isSolo ? (
+            <span className="px-2 py-0.5 rounded-full bg-[#E8F0FE] text-[#1A73E8] text-[11px] font-medium">
+              Solo
+            </span>
+          ) : (
+            <>
+              <Users className="w-4 h-4" strokeWidth={1.75} />
+              <span className="tabular-nums">{travelers.length}</span>
+            </>
+          )}
+        </button>
+
+        {/* SOS Tonal Red Button (Optimistic feedback) */}
+        {isActive && (
+          <button
+            type="button"
+            onClick={handleSos}
+            title="Send SOS Alert to Group"
+            className={`flex items-center gap-1 min-h-[36px] h-9 px-2.5 sm:px-3 rounded-full font-medium text-xs active:scale-[0.98] transition-all touch-manipulation shrink-0 ${
+              sosSent
+                ? 'bg-[#D93025] text-white'
+                : 'bg-[#FCE8E6] hover:bg-[#FAD2CF] text-[#D93025]'
+            }`}
+          >
+            {sosSent ? (
+              <Check className="w-3.5 h-3.5" strokeWidth={1.75} />
+            ) : (
+              <AlertOctagon className="w-3.5 h-3.5" strokeWidth={1.75} />
+            )}
+            <span>{sosSent ? 'Sent' : 'SOS'}</span>
+          </button>
+        )}
+
+        {/* Owner Start / End Action */}
         {isOwner && trip.status === 'PLANNED' && (
           <button
+            type="button"
             onClick={onStartTrip}
-            className="flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#1a73e8] hover:bg-[#1557d0] shadow-[0_1px_2px_rgba(0,0,0,0.15)] text-white font-bold text-xs transition-colors shrink-0 mr-1"
+            className="flex items-center gap-1 h-9 px-3 sm:px-3.5 rounded-full bg-[#1A73E8] hover:bg-[#1557D0] text-white font-medium text-xs active:scale-[0.98] transition-all touch-manipulation shrink-0"
           >
-            <Play className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Start</span>
+            <Play className="w-3.5 h-3.5" strokeWidth={1.75} />
+            <span>Start</span>
           </button>
         )}
 
         {isOwner && isActive && (
           <button
+            type="button"
             onClick={onEndTrip}
-            className="flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-white hover:bg-[#fce8e6] text-[#d93025] font-bold text-xs shadow-[0_1px_2px_rgba(0,0,0,0.15)] transition-colors shrink-0 mr-1"
+            className="h-9 px-2.5 rounded-full text-xs font-medium text-[#5F6368] hover:text-[#D93025] hover:bg-[#FCE8E6] active:scale-[0.98] transition-all touch-manipulation shrink-0"
           >
-            <span className="hidden sm:inline">End Route</span>
+            End
           </button>
         )}
-      </div>
-
-      {/* Convoy Travelers Quick Trigger Pill (Top-Right) */}
-      <div className="pointer-events-auto shrink-0 hidden md:block">
-        <button
-          onClick={() => handleToggleDrawer('MEMBERS')}
-          className={`flex items-center gap-2.5 px-4 py-2 rounded-[24px] shadow-[0_2px_4px_rgba(0,0,0,0.2)] transition-shadow text-xs font-bold bg-white hover:shadow-[0_4px_8px_rgba(0,0,0,0.15)]`}
-        >
-          <div className="flex items-center -space-x-1.5">
-            {travelers.slice(0, 3).map((t, i) => (
-              <div key={t.id || i} className="w-5 h-5 rounded-full bg-[#1a73e8] border border-white text-white flex items-center justify-center text-[9px] relative z-10 shadow-sm">
-                {t.name?.[0]?.toUpperCase() || '?'}
-              </div>
-            ))}
-          </div>
-          <span className="text-[#3c4043]">{travelers.length} Travelers</span>
-        </button>
       </div>
     </div>
   );

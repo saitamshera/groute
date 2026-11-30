@@ -1,12 +1,18 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, UserPlus, ArrowRight, Check } from 'lucide-react';
 import api from '../services/api.js';
 
-export function JoinGroupModal({ isOpen, onClose, onGroupJoined }) {
-  const [inviteCode, setInviteCode] = useState('');
+export function JoinGroupModal({ isOpen, onClose, onGroupJoined, initialCode = '' }) {
+  const [inviteCode, setInviteCode] = useState(initialCode);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
+
+  useEffect(() => {
+    if (initialCode) {
+      setInviteCode(initialCode.toUpperCase());
+    }
+  }, [initialCode]);
 
   if (!isOpen) return null;
 
@@ -23,7 +29,7 @@ export function JoinGroupModal({ isOpen, onClose, onGroupJoined }) {
       if (onGroupJoined) onGroupJoined(data.group);
       setTimeout(() => {
         handleClose();
-      }, 1500);
+      }, 1200);
     } catch (err) {
       setError(err.message || 'Invalid invite code.');
     } finally {
@@ -39,58 +45,62 @@ export function JoinGroupModal({ isOpen, onClose, onGroupJoined }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#202124]/40 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="relative w-full max-w-md bg-white border border-[#dadce0] rounded-3xl p-6 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/30 backdrop-blur-[2px]">
+      <div className="relative w-full sm:max-w-md bg-white border border-[#E8EAED] rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 shadow-gmap max-h-[90dvh] overflow-y-auto">
+        <div className="w-8 h-1 bg-[#DADCE0] rounded-full mx-auto mb-3 sm:hidden" />
+
         <button
+          type="button"
           onClick={handleClose}
-          className="absolute top-4 right-4 p-2 rounded-full text-[#5f6368] hover:text-[#202124] hover:bg-[#f1f3f4] transition-colors"
+          aria-label="Close"
+          className="absolute top-3.5 right-3.5 w-10 h-10 rounded-full flex items-center justify-center text-[#5F6368] hover:text-[#202124] hover:bg-[#F1F3F4] transition-colors touch-manipulation"
         >
-          <X className="w-5 h-5" />
+          <X className="w-5 h-5" strokeWidth={1.75} />
         </button>
 
-        <div className="flex items-center gap-3 mb-5">
-          <div className="w-10 h-10 rounded-full bg-[#e6f4ea] flex items-center justify-center text-[#1e8e3e]">
-            <UserPlus className="w-5 h-5" />
+        <div className="flex items-center gap-3 mb-5 pr-8">
+          <div className="w-10 h-10 rounded-full bg-[#E6F4EA] flex items-center justify-center text-[#188038] shrink-0">
+            <UserPlus className="w-5 h-5" strokeWidth={1.75} />
           </div>
           <div>
-            <h3 className="text-lg font-bold text-[#202124]">Join Travel Group</h3>
-            <p className="text-xs text-[#5f6368]">Enter the invite code shared by your friend</p>
+            <h3 className="font-display text-base sm:text-lg font-semibold text-[#202124]">Join Travel Group</h3>
+            <p className="text-xs text-[#5F6368]">Enter the invite code shared by your group</p>
           </div>
         </div>
 
         {error && (
-          <div className="mb-4 p-3 rounded-2xl bg-[#fce8e6] border border-[#fad2cf] text-[#c5221f] text-xs">
+          <div className="mb-4 p-3 rounded-xl bg-[#FCE8E6] text-[#D93025] text-xs font-medium">
             {error}
           </div>
         )}
 
         {successMessage && (
-          <div className="mb-4 p-3 rounded-2xl bg-[#e6f4ea] border border-[#ceead6] text-[#137333] text-xs flex items-center gap-2">
-            <Check className="w-4 h-4 shrink-0" />
+          <div className="mb-4 p-3 rounded-xl bg-[#E6F4EA] text-[#188038] text-xs font-medium flex items-center gap-2">
+            <Check className="w-4 h-4 shrink-0" strokeWidth={2} />
             <span>{successMessage}</span>
           </div>
         )}
 
         <form onSubmit={handleJoin} className="space-y-4">
           <div>
-            <label className="block text-xs font-bold text-[#3c4043] mb-1.5">Invite Code</label>
+            <label className="block text-xs font-medium text-[#5F6368] mb-1.5">Invite Code</label>
             <input
               type="text"
               required
               value={inviteCode}
               onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
               placeholder="e.g. MANALI26"
-              className="w-full px-4 py-2.5 rounded-xl bg-white border border-[#dadce0] text-[#202124] placeholder-[#80868b] text-sm font-mono tracking-wider uppercase focus:outline-none focus:border-[#1a73e8] transition-colors"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E8EAED] text-[#202124] placeholder-[#80868B] text-base sm:text-sm font-mono tracking-wider uppercase focus:outline-none focus:border-[#1A73E8]"
             />
           </div>
 
           <button
             type="submit"
             disabled={isLoading || !inviteCode.trim()}
-            className="w-full py-2.5 rounded-full bg-[#1a73e8] hover:bg-[#1557d0] text-white font-bold text-sm shadow-sm transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+            className="w-full min-h-[44px] py-2.5 rounded-full bg-[#1A73E8] hover:bg-[#1557D0] text-white font-medium text-sm transition-colors flex items-center justify-center gap-2 disabled:opacity-50 touch-manipulation"
           >
-            <span>{isLoading ? 'Validating Code...' : 'Join Group'}</span>
-            <ArrowRight className="w-4 h-4" />
+            <span>{isLoading ? 'Joining…' : 'Join Group'}</span>
+            <ArrowRight className="w-4 h-4" strokeWidth={1.75} />
           </button>
         </form>
       </div>

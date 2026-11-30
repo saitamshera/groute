@@ -1,5 +1,18 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { Play, Pause, RotateCcw, Sliders, Sparkles, ChevronUp, ChevronDown } from 'lucide-react';
+import {
+  Play,
+  Pause,
+  RotateCcw,
+  Sliders,
+  ChevronUp,
+  ChevronDown,
+  OctagonAlert,
+  Clock,
+  AlertTriangle,
+  GitBranch,
+  Flag,
+  CheckCircle2
+} from 'lucide-react';
 import { getSocket } from '../../services/socket.js';
 import useTripStore from '../../store/tripStore.js';
 import useAuthStore from '../../store/authStore.js';
@@ -7,14 +20,14 @@ import useAuthStore from '../../store/authStore.js';
 // Helper for distance in meters (Haversine formula)
 function getDistance(lat1, lon1, lat2, lon2) {
   const R = 6371e3;
-  const φ1 = lat1 * Math.PI/180;
-  const φ2 = lat2 * Math.PI/180;
-  const Δφ = (lat2-lat1) * Math.PI/180;
-  const Δλ = (lon2-lon1) * Math.PI/180;
-  const a = Math.sin(Δφ/2) * Math.sin(Δφ/2) +
-            Math.cos(φ1) * Math.cos(φ2) *
-            Math.sin(Δλ/2) * Math.sin(Δλ/2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+  const φ1 = lat1 * Math.PI / 180;
+  const φ2 = lat2 * Math.PI / 180;
+  const Δφ = (lat2 - lat1) * Math.PI / 180;
+  const Δλ = (lon2 - lon1) * Math.PI / 180;
+  const a = Math.sin(Δφ / 2) * Math.sin(Δφ / 2) +
+    Math.cos(φ1) * Math.cos(φ2) *
+    Math.sin(Δλ / 2) * Math.sin(Δλ / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   return R * c;
 }
 
@@ -124,7 +137,7 @@ export function DemoController() {
       let cumDist = 0;
       const data = [{ lat: routeCoords[0][0], lng: routeCoords[0][1], dist: 0 }];
       for (let i = 1; i < routeCoords.length; i++) {
-        const p1 = routeCoords[i-1];
+        const p1 = routeCoords[i - 1];
         const p2 = routeCoords[i];
         const d = getDistance(p1[0], p1[1], p2[0], p2[1]);
         cumDist += d;
@@ -137,7 +150,7 @@ export function DemoController() {
     let cumDist = 0;
     const data = [{ lat: dynamicWaypoints[0].lat, lng: dynamicWaypoints[0].lng, dist: 0 }];
     for (let i = 1; i < dynamicWaypoints.length; i++) {
-      const p1 = dynamicWaypoints[i-1];
+      const p1 = dynamicWaypoints[i - 1];
       const p2 = dynamicWaypoints[i];
       const d = getDistance(p1.lat, p1.lng, p2.lat, p2.lng);
       cumDist += d;
@@ -160,7 +173,7 @@ export function DemoController() {
     // Linear scan to find the current segment
     let lowerIdx = 0;
     for (let i = 0; i < targetPolylineData.length - 1; i++) {
-      if (targetPolylineData[i+1].dist >= targetDist) {
+      if (targetPolylineData[i + 1].dist >= targetDist) {
         lowerIdx = i;
         break;
       }
@@ -206,7 +219,7 @@ export function DemoController() {
       const storeMember = members.find(m => m.id === member.id);
       let mPolylineData = polylineData;
       let mTotalDistance = totalDistance;
-      
+
       if (storeMember && storeMember.assigned_route_polyline) {
         try {
           const coordsArr = JSON.parse(storeMember.assigned_route_polyline);
@@ -214,7 +227,7 @@ export function DemoController() {
             let cumDist = 0;
             const data = [{ lat: coordsArr[0][0], lng: coordsArr[0][1], dist: 0 }];
             for (let i = 1; i < coordsArr.length; i++) {
-              const p1 = coordsArr[i-1];
+              const p1 = coordsArr[i - 1];
               const p2 = coordsArr[i];
               const d = getDistance(p1[0], p1[1], p2[0], p2[1]);
               cumDist += d;
@@ -409,57 +422,60 @@ export function DemoController() {
 
   if (isMinimized) {
     return (
-      <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-[24px] bg-white text-[#202124] text-xs font-bold shadow-[0_2px_4px_rgba(0,0,0,0.2)] hover:shadow-[0_4px_8px_rgba(0,0,0,0.15)] pointer-events-auto transition-shadow">
+      <div className="flex items-center gap-1 h-10 px-2 rounded-full bg-white text-[#202124] text-xs font-medium shadow-gmap pointer-events-auto">
         <button
+          type="button"
           onClick={handleTogglePlay}
-          className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold transition-colors ${
-            isSimulationActive
-              ? 'bg-[#fef7e0] text-[#b06000] border border-[#feefc3]'
-              : 'bg-[#1a73e8] text-white'
-          }`}
+          className={`flex items-center gap-1.5 h-7 px-3 rounded-full text-xs font-medium transition-colors ${isSimulationActive
+              ? 'bg-[#FEF7E0] text-[#E37400]'
+              : 'bg-[#1A73E8] text-white hover:bg-[#1557D0]'
+            }`}
         >
-          {isSimulationActive ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+          {isSimulationActive ? (
+            <Pause className="w-3.5 h-3.5" strokeWidth={1.75} />
+          ) : (
+            <Play className="w-3.5 h-3.5" strokeWidth={1.75} />
+          )}
           <span>{isSimulationActive ? 'Pause' : 'Simulate'}</span>
         </button>
 
         <button
+          type="button"
           onClick={() => setIsMinimized(false)}
-          className="flex items-center gap-1 pl-1 text-[#5f6368] hover:text-[#202124] transition-colors"
-          title="Expand Simulation Controls"
+          className="flex items-center gap-1 h-7 px-2.5 rounded-full text-[#5F6368] hover:text-[#202124] hover:bg-[#F1F3F4] transition-colors"
+          title="Expand Demo Controls"
         >
-          <span>⚡ Demo</span>
-          <ChevronUp className="w-3.5 h-3.5" />
+          <Sliders className="w-3.5 h-3.5" strokeWidth={1.75} />
+          <span>Demo Controls</span>
+          <ChevronUp className="w-3.5 h-3.5" strokeWidth={1.75} />
         </button>
       </div>
     );
   }
 
   return (
-    <div className="bg-white rounded-[16px] p-3 sm:p-4 shadow-[0_4px_12px_rgba(0,0,0,0.2)] max-w-[95vw] sm:max-w-md w-full animate-in fade-in slide-in-from-bottom-2 duration-150 pointer-events-auto">
+    <div className="bg-white rounded-2xl p-3.5 shadow-gmap border border-[#E8EAED] max-w-[92vw] sm:max-w-md w-full pointer-events-auto">
       {/* Header Bar */}
-      <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-[#f1f3f4]">
+      <div className="flex items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-[#E8EAED]">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="flex h-2 w-2 relative shrink-0">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#f9ab00] opacity-75"></span>
-            <span className="relative inline-flex rounded-full h-2 w-2 bg-[#f9ab00]"></span>
-          </span>
-          <span className="text-[10px] font-bold uppercase tracking-wider text-[#b06000] truncate">
-            Convoy Simulation
+          <span className={`w-2 h-2 rounded-full shrink-0 ${isSimulationActive ? 'bg-[#188038] animate-pulse' : 'bg-[#80868B]'}`} />
+          <span className="text-xs font-medium text-[#202124] truncate">
+            Demo Controls
           </span>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           {/* Speed Multipliers */}
-          <div className="flex items-center gap-0.5 bg-[#f1f3f4] p-0.5 rounded-full text-[10px]">
+          <div className="flex items-center gap-0.5 bg-[#F1F3F4] p-0.5 rounded-full text-[11px]">
             {[1, 2, 5, 10].map((s) => (
               <button
                 key={s}
+                type="button"
                 onClick={() => setSpeedMultiplier(s)}
-                className={`px-2 py-0.5 rounded-full font-mono font-bold transition-colors ${
-                  speedMultiplier === s
-                    ? 'bg-white text-[#1a73e8] shadow-sm'
-                    : 'text-[#5f6368] hover:text-[#202124]'
-                }`}
+                className={`px-2 py-0.5 rounded-full font-medium tabular-nums transition-colors ${speedMultiplier === s
+                    ? 'bg-white text-[#1A73E8] shadow-gmap-sm'
+                    : 'text-[#5F6368] hover:text-[#202124]'
+                  }`}
               >
                 {s}x
               </button>
@@ -467,114 +483,113 @@ export function DemoController() {
           </div>
 
           <button
+            type="button"
             onClick={() => setIsMinimized(true)}
-            className="p-1 rounded-full text-[#5f6368] hover:text-[#202124] hover:bg-[#f1f3f4]"
+            className="p-1 rounded-full text-[#5F6368] hover:text-[#202124] hover:bg-[#F1F3F4]"
             title="Minimize"
           >
-            <ChevronDown className="w-3.5 h-3.5" />
+            <ChevronDown className="w-4 h-4" strokeWidth={1.75} />
           </button>
         </div>
       </div>
 
       {/* Main Action Bar */}
-      <div className="space-y-2">
-        {/* Playback Controls */}
-        <div className="flex items-center gap-1.5">
+      <div className="space-y-2.5">
+        <div className="flex items-center gap-2">
           <button
+            type="button"
             onClick={handleTogglePlay}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold shadow-xs transition-all ${
-              isSimulationActive
-                ? 'bg-[#fef7e0] border border-[#feefc3] text-[#b06000]'
-                : 'bg-[#1a73e8] hover:bg-[#1557d0] text-white'
-            }`}
+            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-medium transition-colors ${isSimulationActive
+                ? 'bg-[#FEF7E0] text-[#E37400]'
+                : 'bg-[#1A73E8] hover:bg-[#1557D0] text-white'
+              }`}
           >
-            {isSimulationActive ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+            {isSimulationActive ? <Pause className="w-3.5 h-3.5" strokeWidth={1.75} /> : <Play className="w-3.5 h-3.5" strokeWidth={1.75} />}
             <span>{isSimulationActive ? 'Pause' : 'Start'}</span>
           </button>
 
           <button
+            type="button"
             onClick={handleReset}
             title="Reset Simulation"
-            className="p-1.5 rounded-full bg-white hover:bg-[#f8f9fa] shadow-[0_1px_2px_rgba(0,0,0,0.15)] text-[#5f6368] transition-colors"
+            className="p-1.5 rounded-full bg-[#F1F3F4] hover:bg-[#E8EAED] text-[#5F6368] transition-colors"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
+            <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.75} />
           </button>
         </div>
 
         {/* Quick Scenario Triggers */}
         <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
           <button
+            type="button"
             onClick={triggerAmanStop}
-            className={`flex items-center gap-1 px-2 py-1 rounded-full font-bold shadow-sm transition-all ${
-              simAmanStopped && !simAmanLongStop
-                ? 'bg-[#fce8e6] text-[#c5221f]'
-                : 'bg-white text-[#3c4043] border border-[#dadce0] hover:bg-[#f8f9fa]'
-            }`}
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium transition-colors ${simAmanStopped && !simAmanLongStop
+                ? 'bg-[#FCE8E6] text-[#D93025]'
+                : 'bg-[#F1F3F4] hover:bg-[#E8EAED] text-[#202124]'
+              }`}
           >
-            <span>🛑</span>
+            <OctagonAlert className="w-3.5 h-3.5" strokeWidth={1.75} />
             <span>{simAmanStopped && !simAmanLongStop ? 'Resume Aman' : 'Stop Aman'}</span>
           </button>
 
           <button
+            type="button"
             onClick={triggerAmanLongStop}
-            className={`flex items-center gap-1 px-2 py-1 rounded-full font-bold shadow-sm transition-all ${
-              simAmanLongStop
-                ? 'bg-[#fce8e6] text-[#c5221f]'
-                : 'bg-white text-[#3c4043] border border-[#dadce0] hover:bg-[#f8f9fa]'
-            }`}
-            title="Trigger 10-Minute Stationary Stop at Murthal with nearby Petrol & Hotel"
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium transition-colors ${simAmanLongStop
+                ? 'bg-[#FCE8E6] text-[#D93025]'
+                : 'bg-[#F1F3F4] hover:bg-[#E8EAED] text-[#202124]'
+              }`}
+            title="Trigger 10-Minute Stationary Stop at Murthal"
           >
-            <span>⚡</span>
-            <span>{simAmanLongStop ? 'End Stop' : '10-Min Stop (Aman)'}</span>
+            <Clock className="w-3.5 h-3.5" strokeWidth={1.75} />
+            <span>{simAmanLongStop ? 'End Stop' : '10m Stop (Aman)'}</span>
           </button>
 
           <button
+            type="button"
             onClick={triggerKaranSplit}
-            className={`flex items-center gap-1 px-2 py-1 rounded-full font-bold shadow-sm transition-all ${
-              simKaranSplit
-                ? 'bg-[#fef7e0] text-[#b06000]'
-                : 'bg-white text-[#3c4043] border border-[#dadce0] hover:bg-[#f8f9fa]'
-            }`}
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium transition-colors ${simKaranSplit
+                ? 'bg-[#FEF7E0] text-[#E37400]'
+                : 'bg-[#F1F3F4] hover:bg-[#E8EAED] text-[#202124]'
+              }`}
           >
-            <span>⚠</span>
-            <span>{simKaranSplit ? 'Rejoin Karan' : 'Split Karan (7.8km)'}</span>
+            <AlertTriangle className="w-3.5 h-3.5" strokeWidth={1.75} />
+            <span>{simKaranSplit ? 'Rejoin Karan' : 'Split Karan'}</span>
           </button>
 
           <button
+            type="button"
             onClick={triggerPriyaDeviation}
-            className={`flex items-center gap-1 px-2 py-1 rounded-full font-bold shadow-sm transition-all ${
-              simPriyaDeviation
-                ? 'bg-[#fce8e6] text-[#c5221f]'
-                : 'bg-white text-[#3c4043] border border-[#dadce0] hover:bg-[#f8f9fa]'
-            }`}
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium transition-colors ${simPriyaDeviation
+                ? 'bg-[#FCE8E6] text-[#D93025]'
+                : 'bg-[#F1F3F4] hover:bg-[#E8EAED] text-[#202124]'
+              }`}
           >
-            <span>🛣️</span>
-            <span>{simPriyaDeviation ? 'Snap Priya Back' : 'Deviate Priya (Off Route)'}</span>
+            <GitBranch className="w-3.5 h-3.5" strokeWidth={1.75} />
+            <span>{simPriyaDeviation ? 'Snap Priya Back' : 'Off-Route Priya'}</span>
           </button>
 
           <button
+            type="button"
             onClick={triggerRahulArrival}
-            className={`flex items-center gap-1 px-2 py-1 rounded-full font-bold shadow-sm transition-all ${
-              simRahulArrived
-                ? 'bg-[#e6f4ea] text-[#137333]'
-                : 'bg-white text-[#3c4043] border border-[#dadce0] hover:bg-[#f8f9fa]'
-            }`}
-            title="Simulate Leader Rahul reaching destination"
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium transition-colors ${simRahulArrived
+                ? 'bg-[#E6F4EA] text-[#188038]'
+                : 'bg-[#F1F3F4] hover:bg-[#E8EAED] text-[#202124]'
+              }`}
           >
-            <span>🏁</span>
-            <span>{simRahulArrived ? 'Reset' : 'Simulate Arrival (Rahul)'}</span>
+            <Flag className="w-3.5 h-3.5" strokeWidth={1.75} />
+            <span>{simRahulArrived ? 'Reset' : 'Arrive (Rahul)'}</span>
           </button>
 
           <button
+            type="button"
             onClick={triggerAllArrival}
-            className={`flex items-center gap-1 px-2 py-1 rounded-full font-bold shadow-sm transition-all ${
-              simAllArrived
-                ? 'bg-[#e6f4ea] text-[#137333]'
-                : 'bg-white text-[#3c4043] border border-[#dadce0] hover:bg-[#f8f9fa]'
-            }`}
-            title="Simulate all 5 convoy members reaching destination"
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium transition-colors ${simAllArrived
+                ? 'bg-[#E6F4EA] text-[#188038]'
+                : 'bg-[#F1F3F4] hover:bg-[#E8EAED] text-[#202124]'
+              }`}
           >
-            <span>🎉</span>
+            <CheckCircle2 className="w-3.5 h-3.5" strokeWidth={1.75} />
             <span>{simAllArrived ? 'Reset' : 'All Arrive'}</span>
           </button>
         </div>

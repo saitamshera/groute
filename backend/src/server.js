@@ -2,6 +2,7 @@ import 'dotenv/config';
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import express from 'express';
 import cors from 'cors';
@@ -32,18 +33,55 @@ const allowedOrigins = [...new Set([...configuredOrigins, ...defaultOrigins])];
 
 const corsOptions = {
   origin: (origin, callback) => {
-    if (!origin || allowedOrigins.includes('*') || allowedOrigins.includes(origin) || allowedOrigins.some(o => origin.startsWith(o))) {
+    if (!origin) return callback(null, true);
+    if (allowedOrigins.includes('*') || allowedOrigins.includes(origin) || allowedOrigins.some(o => origin.startsWith(o))) {
       return callback(null, true);
     }
-    // Allow by default to prevent hard deployment lockouts
-    return callback(null, true);
+    if (process.env.NODE_ENV !== 'production') {
+      const isLocalOrLan = /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+)(:\d+)?$/i.test(origin);
+      if (isLocalOrLan) return callback(null, true);
+    }
+    return callback(new Error('Not allowed by CORS'));
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization']
 };
 
+app.disable('x-powered-by');
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'geolocation=(self)');
+  next();
+});
+
 app.use(cors(corsOptions));
+
+// Lightweight built-in gzip/brotli compression for API & static responses > 1KB
+app.use((req, res, next) => {
+  const acceptEncoding = req.headers['accept-encoding'] || '';
+  const useBr = acceptEncoding.includes('br');
+  const useGzip = !useBr && acceptEncoding.includes('gzip');
+  if (!useBr && !useGzip) return next();
+
+  const origJson = res.json.bind(res);
+  res.json = (body) => {
+    const jsonStr = JSON.stringify(body);
+    if (jsonStr.length < 1024) {
+      return origJson(body);
+    }
+    const buf = Buffer.from(jsonStr, 'utf8');
+    const compressed = useBr ? zlib.brotliCompressSync(buf) : zlib.gzipSync(buf);
+    res.setHeader('Content-Encoding', useBr ? 'br' : 'gzip');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Vary', 'Accept-Encoding');
+    return res.send(compressed);
+  };
+  next();
+});
+
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 

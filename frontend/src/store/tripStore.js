@@ -7,7 +7,14 @@ import { getSocket } from '../services/socket.js';
  * into a deduplicated, rich, intelligently sorted traveler array with Convoy Intelligence.
  * Evaluates: Leader, Arrived, Long Stop, Behind, Speed, Distance, and Progress.
  */
-export function selectTravelers(members = [], liveLocations = {}, currentUserId = null, tripDestination = null) {
+export function selectTravelers(
+  members = [],
+  liveLocations = {},
+  currentUserId = null,
+  tripDestination = null,
+  onlineUserIds = [],
+  isSocketConnected = false
+) {
   const memberMap = new Map();
   const currentUserName = members.find(m => m.id === currentUserId)?.name?.toLowerCase() || '';
 
@@ -67,24 +74,28 @@ export function selectTravelers(members = [], liveLocations = {}, currentUserId 
 
     const isMe = traveler.id === currentUserId;
     const isSharingOff = traveler.location_sharing === false || loc.locationSharing === false || loc.status === 'LOCATION_OFF';
+    const isOnline = (Array.isArray(onlineUserIds) && onlineUserIds.includes(traveler.id)) || (isMe && isSocketConnected);
+    const hasGpsFix = Boolean(loc.latitude && loc.longitude);
 
-    // Freshness & Stale Calculation
-    const timestamp = loc.timestamp || (loc.lastSeen ? new Date(loc.lastSeen).getTime() : null);
+    // Freshness & Stale Calculation (prefer server receivedAt to avoid device clock skew)
+    const timestamp = loc.receivedAt || loc.timestamp || (loc.lastSeen ? new Date(loc.lastSeen).getTime() : null);
     const ageSeconds = timestamp ? Math.max(0, Math.round((now - timestamp) / 1000)) : null;
     const isStale = ageSeconds !== null && ageSeconds > 180; // older than 3 mins
 
-    // Status resolution (exclusive, non-conflicting)
+    // Status resolution (exclusive, non-conflicting: presence decoupled from GPS)
     let status = 'OFFLINE';
     if (isSharingOff) {
       status = 'LOCATION_OFF';
     } else if (loc.status === 'ARRIVED') {
       status = 'ARRIVED';
-    } else if (isStale) {
+    } else if (isStale && !isOnline) {
       status = 'STALE';
-    } else if (loc.status) {
+    } else if (loc.status && hasGpsFix && !isStale) {
       status = loc.status; // 'MOVING' | 'POSSIBLE_STOP' | 'STOPPED' | 'SPLIT' | 'REJOINED' | 'ARRIVED'
-    } else if (loc.latitude && loc.longitude) {
+    } else if (hasGpsFix && !isStale) {
       status = (loc.speed && loc.speed > 3) ? 'MOVING' : 'STOPPED';
+    } else if (isOnline) {
+      status = 'ONLINE';
     }
 
     // Stop duration calculation
@@ -136,9 +147,11 @@ export function selectTravelers(members = [], liveLocations = {}, currentUserId 
       accuracy: loc.accuracy || null,
       distanceFromGroupKm: loc.distanceFromGroupKm !== undefined ? loc.distanceFromGroupKm : null,
       eta: status === 'ARRIVED' ? 'Arrived' : (loc.eta || null),
+      etaAt: status === 'ARRIVED' ? null : (loc.etaAt || null),
+      isEtaEstimate: Boolean(loc.isEtaEstimate),
       locationName: status === 'ARRIVED'
         ? (tripDestination || locationName || 'Destination Point')
-        : (locationName || (isSharingOff ? 'Location sharing off' : 'Location unavailable')),
+        : (locationName || (isSharingOff ? 'Location sharing paused' : (isOnline ? 'Waiting for GPS...' : 'Location unavailable'))),
       stoppedLocationName: loc.stoppedLocationName || null,
       stoppedSince: loc.stoppedSince || null,
       stopDurationText,
@@ -154,6 +167,8 @@ export function selectTravelers(members = [], liveLocations = {}, currentUserId 
       lastSeen: timestamp,
       ageSeconds,
       isStale,
+      isOnline,
+      hasGpsFix,
       isSharingOff,
       assigned_route_polyline: traveler.assigned_route_polyline || null
     };
@@ -247,6 +262,22 @@ export function selectTravelers(members = [], liveLocations = {}, currentUserId 
   });
 }
 
+function resolveLiveLocation(liveLocations = {}, members = [], userId) {
+  if (!userId || !liveLocations) return null;
+  if (liveLocations[userId]?.latitude && liveLocations[userId]?.longitude) {
+    return liveLocations[userId];
+  }
+  const memberName = (members.find(m => m.id === userId)?.name || '').toLowerCase();
+  if (!memberName) return liveLocations[userId] || null;
+
+  const simAlias = Object.values(liveLocations).find((l) => {
+    if (!l || !l.userId?.startsWith('sim-')) return false;
+    const lName = (l.userName || '').toLowerCase();
+    return lName === memberName || memberName.includes(lName);
+  });
+  return simAlias || liveLocations[userId] || null;
+}
+
 export const useTripStore = create((set, get) => ({
   trip: null,
   group: null,
@@ -258,11 +289,12 @@ export const useTripStore = create((set, get) => ({
   events: [],
   chatMessages: [],
   groupCenter: null,
-  groupEta: { formattedEta: 'Calculating...', totalMinutes: 0 },
+  groupEta: { formattedEta: 'ETA unavailable', totalMinutes: null, etaAt: null, isEstimate: false },
   routeCoords: [], // Fetched polyline geometry for the map and simulation
   
   // UI & Interaction states
   selectedMemberId: null,
+  followingMemberId: null,
   selectedStop: null,
   selectedPOI: null,
   activeAlert: null,
@@ -270,12 +302,16 @@ export const useTripStore = create((set, get) => ({
   isLoadingTrip: true,
   connectionStatus: 'connected',
   offlineQueueCount: 0,
+  onlineUserIds: [],
+  gpsWarning: null,
 
   // Map camera focus & coordination state
-  mapFocus: null, // { lat, lng, zoom, fitGroup, targetId, timestamp }
-  layerVisibility: { route: true, stops: true, members: true, petrol: true, hotels: true },
+  mapInstance: null,
+  mapFocus: null, // { lat, lng, zoom, zoomDelta, fitGroup, follow, force, targetId, timestamp }
+  layerVisibility: { route: true, stops: true, members: true, fuel: true, hotel: true, food: true },
   isDrawerOpen: true,
   activeDrawerTab: 'MEMBERS', // 'MEMBERS' | 'TIMELINE' | 'CHAT'
+  bottomSheetHeight: 56,
 
   // Simulation mode states
   isSimulationActive: false,
@@ -336,9 +372,21 @@ export const useTripStore = create((set, get) => ({
         }
       });
 
+      const followId = state.followingMemberId;
+      const followLoc = followId ? resolveLiveLocation(locations, newMembers, followId) : null;
+
       return {
         liveLocations: locations,
-        members: newMembers
+        members: newMembers,
+        ...(followLoc?.latitude && followLoc?.longitude && {
+          mapFocus: {
+            lat: Number(followLoc.latitude),
+            lng: Number(followLoc.longitude),
+            follow: true,
+            targetId: followId,
+            timestamp: Date.now()
+          }
+        })
       };
     });
   },
@@ -369,12 +417,25 @@ export const useTripStore = create((set, get) => ({
         };
       }
 
+      const nextLiveLocations = {
+        ...state.liveLocations,
+        [userId]: location
+      };
+      const followId = state.followingMemberId;
+      const followLoc = followId ? resolveLiveLocation(nextLiveLocations, newMembers, followId) : null;
+
       return {
-        liveLocations: {
-          ...state.liveLocations,
-          [userId]: location
-        },
-        members: newMembers
+        liveLocations: nextLiveLocations,
+        members: newMembers,
+        ...(followLoc?.latitude && followLoc?.longitude && {
+          mapFocus: {
+            lat: Number(followLoc.latitude),
+            lng: Number(followLoc.longitude),
+            follow: true,
+            targetId: followId,
+            timestamp: Date.now()
+          }
+        })
       };
     });
   },
@@ -442,6 +503,17 @@ export const useTripStore = create((set, get) => ({
           actionLabel: 'View Group',
           timestamp: Date.now()
         };
+      } else if (event.event_type === 'SOS_ALERT') {
+        alert = {
+          type: 'danger',
+          title: 'SOS · Need Help',
+          message: event.metadata?.message || `${event.user_name || 'A member'} needs help!`,
+          targetUserId: event.user_id,
+          userName: event.user_name,
+          locationCoords: event.metadata?.locationCoords || (event.latitude && event.longitude ? { lat: event.latitude, lng: event.longitude } : null),
+          actionLabel: 'Locate',
+          timestamp: Date.now()
+        };
       } else if (event.event_type === 'MEMBER_REJOINED') {
         alert = {
           type: 'success',
@@ -467,6 +539,28 @@ export const useTripStore = create((set, get) => ({
     }));
   },
 
+  addPlannedStopFromPOI: (poi) => {
+    if (!poi) return;
+    const lat = Number(poi.latitude ?? poi.lat);
+    const lng = Number(poi.longitude ?? poi.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    const stopObj = {
+      id: `planned-${poi.id}`,
+      location_name: poi.name,
+      latitude: lat,
+      longitude: lng,
+      started_at: new Date().toISOString(),
+      ended_at: new Date().toISOString(),
+      duration_seconds: 0,
+      isPlanned: true
+    };
+    set((state) => ({
+      stops: [stopObj, ...state.stops.filter(s => s.id !== stopObj.id)],
+      selectedPOI: null,
+      mapFocus: { lat, lng, zoom: 14, force: true, targetId: stopObj.id, timestamp: Date.now() }
+    }));
+  },
+
   updateStop: (stop) => {
     set((state) => ({
       stops: state.stops.map(s => s.id === stop.id ? { ...s, ...stop } : s)
@@ -475,9 +569,15 @@ export const useTripStore = create((set, get) => ({
 
   updateMemberStatus: (userId, status, locationSharing) => {
     set((state) => {
+      const updatedMembers = locationSharing !== undefined
+        ? state.members.map(m => m.id === userId ? { ...m, location_sharing: locationSharing } : m)
+        : state.members;
       const loc = state.liveLocations[userId];
-      if (!loc) return state;
+      if (!loc) {
+        return { members: updatedMembers };
+      }
       return {
+        members: updatedMembers,
         liveLocations: {
           ...state.liveLocations,
           [userId]: {
@@ -490,7 +590,12 @@ export const useTripStore = create((set, get) => ({
     });
   },
 
-  setSelectedMemberId: (id) => set({ selectedMemberId: id }),
+  setSelectedMemberId: (id) => set((state) => ({
+    selectedMemberId: id,
+    followingMemberId: id ? state.followingMemberId : null
+  })),
+
+  setFollowingMemberId: (id) => set({ followingMemberId: id }),
 
   setSelectedStop: (stop) => set({ selectedStop: stop }),
 
@@ -503,31 +608,42 @@ export const useTripStore = create((set, get) => ({
   // Map camera focus and navigation actions
   focusLocation: (lat, lng, zoom = 14) => {
     set({
-      mapFocus: { lat, lng, zoom, timestamp: Date.now() }
+      followingMemberId: null,
+      mapFocus: { lat, lng, zoom, force: true, timestamp: Date.now() }
+    });
+  },
+
+  zoomMap: (delta) => {
+    set({
+      mapFocus: { zoomDelta: delta, force: true, timestamp: Date.now() }
     });
   },
 
   fitConvoy: () => {
     set({
-      mapFocus: { fitGroup: true, timestamp: Date.now() }
+      followingMemberId: null,
+      mapFocus: { fitGroup: true, force: true, timestamp: Date.now() }
     });
   },
 
   focusMember: (userId) => {
-    const loc = get().liveLocations[userId];
+    const state = get();
+    const loc = resolveLiveLocation(state.liveLocations, state.members, userId);
     if (loc && loc.latitude && loc.longitude) {
       set({
         selectedMemberId: userId,
+        followingMemberId: userId,
         mapFocus: {
-          lat: loc.latitude,
-          lng: loc.longitude,
+          lat: Number(loc.latitude),
+          lng: Number(loc.longitude),
           zoom: 15,
+          force: true,
           targetId: userId,
           timestamp: Date.now()
         }
       });
     } else {
-      set({ selectedMemberId: userId });
+      set({ selectedMemberId: userId, followingMemberId: userId });
     }
   },
 
@@ -539,6 +655,7 @@ export const useTripStore = create((set, get) => ({
           lat: stop.latitude,
           lng: stop.longitude,
           zoom: 15,
+          force: true,
           targetId: stop.id,
           timestamp: Date.now()
         }
@@ -557,11 +674,25 @@ export const useTripStore = create((set, get) => ({
     }));
   },
 
+  setMapInstance: (mapInstance) => set({ mapInstance }),
   setDrawerOpen: (isOpen) => set({ isDrawerOpen: isOpen }),
   setActiveDrawerTab: (tab) => set({ activeDrawerTab: tab, isDrawerOpen: tab !== null }),
-  addChatMessage: (message) => set((state) => ({
-    chatMessages: [...state.chatMessages, message].slice(-100)
-  })),
+  setBottomSheetHeight: (height) => set({ bottomSheetHeight: height }),
+  addChatMessage: (message) => set((state) => {
+    const existingIdx = state.chatMessages.findIndex((m) =>
+      (message.clientTempId && m.id === message.clientTempId) ||
+      (m.pending && m.userId === message.userId && m.text === message.text)
+    );
+    if (existingIdx !== -1) {
+      const next = [...state.chatMessages];
+      next[existingIdx] = { ...message, pending: false };
+      return { chatMessages: next.slice(-100) };
+    }
+    if (state.chatMessages.some((m) => m.id === message.id)) {
+      return state;
+    }
+    return { chatMessages: [...state.chatMessages, message].slice(-100) };
+  }),
   setChatMessages: (messages) => set({ chatMessages: messages.slice(-100) }),
 
   toggleLocationSharing: () => {
@@ -583,6 +714,8 @@ export const useTripStore = create((set, get) => ({
   setSimulationScenario: (scenario) => set({ simulationScenario: scenario }),
   setConnectionStatus: (status) => set({ connectionStatus: status }),
   setOfflineQueueCount: (count) => set({ offlineQueueCount: count }),
+  setOnlineUserIds: (ids) => set({ onlineUserIds: Array.isArray(ids) ? ids : [] }),
+  setGpsWarning: (warning) => set({ gpsWarning: warning }),
 
   resetTrip: () => set({
     trip: null,
@@ -597,12 +730,15 @@ export const useTripStore = create((set, get) => ({
     groupEta: { formattedEta: 'Calculating...', totalMinutes: 0 },
     routeCoords: [],
     selectedMemberId: null,
+    followingMemberId: null,
     selectedStop: null,
     selectedPOI: null,
     activeAlert: null,
     mapFocus: null,
     isSimulationActive: false,
-    offlineQueueCount: 0
+    offlineQueueCount: 0,
+    onlineUserIds: [],
+    gpsWarning: null
   })
 }));
 

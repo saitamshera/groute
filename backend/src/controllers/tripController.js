@@ -8,7 +8,9 @@ import { v4 as uuidv4 } from 'uuid';
 
 export const createTripSchema = z.object({
   body: z.object({
-    group_id: z.string().min(1, 'Group ID is required'),
+    tripType: z.enum(['solo', 'group']).optional(),
+    trip_type: z.enum(['solo', 'group']).optional(),
+    group_id: z.string().optional().nullable(),
     name: z.string().min(2, 'Trip name must be at least 2 characters'),
     origin: z.string().min(1, 'Origin is required'),
     destination: z.string().min(1, 'Destination is required'),
@@ -71,11 +73,36 @@ export function parseDistanceKm(distanceStr) {
   return isNaN(val) ? 0 : Math.max(0, val);
 }
 
+function authorizeTripAccess(tripId, userId) {
+  const trip = db.tables.get('trips').find(t => t.id === tripId);
+  if (!trip) {
+    return { errorStatus: 404, errorMessage: 'Trip not found.' };
+  }
+  const isSolo = trip.trip_type === 'solo' || trip.tripType === 'solo' || !trip.group_id;
+  if (isSolo) {
+    const isOwner = trip.created_by === userId || trip.owner_id === userId;
+    const isTripMember = db.tables.get('trip_members').some(tm => tm.trip_id === tripId && tm.user_id === userId);
+    if (!isOwner && !isTripMember) {
+      return { errorStatus: 403, errorMessage: 'You do not have access to this solo trip.' };
+    }
+    return { trip, membership: { role: 'OWNER', user_id: userId } };
+  }
+  const membership = db.tables.get('group_members').find(
+    m => m.group_id === trip.group_id && m.user_id === userId
+  );
+  if (!membership) {
+    return { errorStatus: 403, errorMessage: 'You do not have access to this trip.' };
+  }
+  return { trip, membership };
+}
+
 export const tripController = {
   async createTrip(req, res) {
     try {
       const {
-        group_id,
+        tripType,
+        trip_type,
+        group_id = null,
         name,
         origin,
         destination,
@@ -88,32 +115,43 @@ export const tripController = {
         estimated_duration = ''
       } = req.body;
 
-      // Verify membership & owner role
-      const membership = db.tables.get('group_members').find(
-        m => m.group_id === group_id && m.user_id === req.user.id
-      );
+      const resolvedTripType = (tripType || trip_type || 'group') === 'solo' ? 'solo' : 'group';
 
-      if (!membership) {
-        return res.status(403).json({ error: 'You must be a group member to create a trip.' });
+      if (resolvedTripType === 'group') {
+        if (!group_id) {
+          return res.status(400).json({ error: 'Group ID is required for group trips.' });
+        }
+        const membership = db.tables.get('group_members').find(
+          m => m.group_id === group_id && m.user_id === req.user.id
+        );
+        if (!membership) {
+          return res.status(403).json({ error: 'You must be a group member to create a trip.' });
+        }
       }
 
-      // If route details missing, calculate via mapService
+      // If route polyline or metrics missing, calculate once via mapService (short 4s timeout)
       let routeData = { polyline: route_polyline, distance, duration: estimated_duration };
-      if (!route_polyline && (!distance || !estimated_duration)) {
+      if (!route_polyline) {
         const calculated = await mapService.calculateRoute(
           { lat: origin_lat, lng: origin_lng },
           { lat: destination_lat, lng: destination_lng }
         );
-        if (!calculated) {
+        if (!calculated && (!distance || !estimated_duration)) {
           return res.status(503).json({ error: 'Route data unavailable. Configure a maps provider or provide a verified route.' });
         }
-        routeData.polyline = calculated.polyline || '';
-        routeData.distance = distance || calculated.distance || '';
-        routeData.duration = estimated_duration || calculated.duration || '';
+        if (calculated) {
+          routeData.polyline = calculated.polyline || '';
+          routeData.distance = distance || calculated.distance || '';
+          routeData.duration = estimated_duration || calculated.duration || '';
+        }
       }
 
       const trip = db.tables.insert('trips', {
-        group_id,
+        group_id: resolvedTripType === 'solo' ? null : group_id,
+        trip_type: resolvedTripType,
+        tripType: resolvedTripType,
+        created_by: req.user.id,
+        owner_id: req.user.id,
         name: name.trim(),
         origin,
         destination,
@@ -151,20 +189,12 @@ export const tripController = {
   async getTripDetails(req, res) {
     try {
       const { tripId } = req.params;
-      const trip = db.tables.get('trips').find(t => t.id === tripId);
-
-      if (!trip) {
-        return res.status(404).json({ error: 'Trip not found.' });
+      const auth = authorizeTripAccess(tripId, req.user.id);
+      if (auth.errorStatus) {
+        return res.status(auth.errorStatus).json({ error: auth.errorMessage });
       }
-
-      // Verify membership
-      const membership = db.tables.get('group_members').find(
-        m => m.group_id === trip.group_id && m.user_id === req.user.id
-      );
-
-      if (!membership) {
-        return res.status(403).json({ error: 'You do not have access to this trip.' });
-      }
+      const { trip, membership } = auth;
+      const isSolo = trip.trip_type === 'solo' || trip.tripType === 'solo' || !trip.group_id;
 
       // Ensure visiting group member is registered in trip_members
       const existingTm = db.tables.get('trip_members').find(
@@ -180,26 +210,37 @@ export const tripController = {
         });
       }
 
-      const group = db.tables.get('groups').find(g => g.id === trip.group_id);
-      const groupMembers = db.tables.get('group_members').filter(m => m.group_id === trip.group_id);
+      const group = isSolo ? null : db.tables.get('groups').find(g => g.id === trip.group_id);
       const allUsers = db.tables.get('users');
       const tripMembers = db.tables.get('trip_members').filter(tm => tm.trip_id === tripId);
 
-      // Build member list
-      const members = groupMembers.map(gm => {
-        const user = allUsers.find(u => u.id === gm.user_id);
-        const tm = tripMembers.find(t => t.user_id === gm.user_id);
-        return {
-          id: gm.user_id,
-          name: user ? user.name : 'Unknown',
-          email: user ? user.email : '',
-          profile_image: user ? user.profile_image : '',
-          role: gm.role,
-          location_sharing: tm ? tm.location_sharing : false,
-          assigned_route_polyline: tm ? tm.assigned_route_polyline : null,
-          joined_at: gm.joined_at
-        };
-      });
+      const members = isSolo
+        ? [{
+            id: req.user.id,
+            name: req.user.name,
+            email: req.user.email,
+            profile_image: req.user.profile_image,
+            role: 'OWNER',
+            location_sharing: existingTm ? existingTm.location_sharing : true,
+            assigned_route_polyline: existingTm ? existingTm.assigned_route_polyline : null,
+            joined_at: trip.created_at
+          }]
+        : db.tables.get('group_members')
+            .filter(m => m.group_id === trip.group_id)
+            .map(gm => {
+              const user = allUsers.find(u => u.id === gm.user_id);
+              const tm = tripMembers.find(t => t.user_id === gm.user_id);
+              return {
+                id: gm.user_id,
+                name: user ? user.name : 'Unknown',
+                email: user ? user.email : '',
+                profile_image: user ? user.profile_image : '',
+                role: gm.role,
+                location_sharing: tm ? tm.location_sharing : false,
+                assigned_route_polyline: tm ? tm.assigned_route_polyline : null,
+                joined_at: gm.joined_at
+              };
+            });
 
       // Get real-time locations from Redis
       const liveLocations = await redisStore.hgetall(`trip:${tripId}:locations`);
@@ -235,26 +276,36 @@ export const tripController = {
   async startTrip(req, res) {
     try {
       const { tripId } = req.params;
-      const trip = db.tables.get('trips').find(t => t.id === tripId);
-
-      if (!trip) {
-        return res.status(404).json({ error: 'Trip not found.' });
+      const auth = authorizeTripAccess(tripId, req.user.id);
+      if (auth.errorStatus) {
+        return res.status(auth.errorStatus).json({ error: auth.errorMessage });
       }
+      const { trip, membership } = auth;
 
-      // Check owner permission
-      const membership = db.tables.get('group_members').find(
-        m => m.group_id === trip.group_id && m.user_id === req.user.id
-      );
-
-      if (!membership || membership.role !== 'OWNER') {
+      if (membership.role !== 'OWNER') {
         return res.status(403).json({ error: 'Only the group owner can start the trip.' });
       }
 
       const startedAt = new Date().toISOString();
-      const updatedTrip = db.tables.update('trips', t => t.id === tripId, {
+      const startPatch = {
         status: 'ACTIVE',
         started_at: startedAt
-      });
+      };
+
+      // Cache road route polyline once on start if missing (non-blocking if provider unreachable)
+      if (!trip.route_polyline && trip.origin_lat && trip.origin_lng && trip.destination_lat && trip.destination_lng) {
+        const calculated = await mapService.calculateRoute(
+          { lat: trip.origin_lat, lng: trip.origin_lng },
+          { lat: trip.destination_lat, lng: trip.destination_lng }
+        ).catch(() => null);
+        if (calculated) {
+          if (calculated.polyline) startPatch.route_polyline = calculated.polyline;
+          if (!trip.distance && calculated.distance) startPatch.distance = calculated.distance;
+          if (!trip.estimated_duration && calculated.duration) startPatch.estimated_duration = calculated.duration;
+        }
+      }
+
+      const updatedTrip = db.tables.update('trips', t => t.id === tripId, startPatch);
 
       // Create TRIP_STARTED event
       const startEvent = {
@@ -290,17 +341,13 @@ export const tripController = {
   async endTrip(req, res) {
     try {
       const { tripId } = req.params;
-      const trip = db.tables.get('trips').find(t => t.id === tripId);
-
-      if (!trip) {
-        return res.status(404).json({ error: 'Trip not found.' });
+      const auth = authorizeTripAccess(tripId, req.user.id);
+      if (auth.errorStatus) {
+        return res.status(auth.errorStatus).json({ error: auth.errorMessage });
       }
+      const { trip, membership } = auth;
 
-      const membership = db.tables.get('group_members').find(
-        m => m.group_id === trip.group_id && m.user_id === req.user.id
-      );
-
-      if (!membership || membership.role !== 'OWNER') {
+      if (membership.role !== 'OWNER') {
         return res.status(403).json({ error: 'Only the group owner can complete the trip.' });
       }
 
@@ -367,6 +414,20 @@ export const tripController = {
         return res.status(403).json({ error: 'Permission denied.' });
       }
 
+      if (typeof route_polyline !== 'string' || route_polyline.length > 500000) {
+        return res.status(400).json({ error: 'Invalid route polyline.' });
+      }
+      if (route_polyline.trim()) {
+        try {
+          const parsed = JSON.parse(route_polyline);
+          if (!Array.isArray(parsed)) {
+            return res.status(400).json({ error: 'Route polyline must be a coordinate array.' });
+          }
+        } catch {
+          return res.status(400).json({ error: 'Malformed route polyline JSON.' });
+        }
+      }
+
       const tripMember = db.tables.get('trip_members').find(tm => tm.trip_id === tripId && tm.user_id === userId);
       if (!tripMember) {
         return res.status(404).json({ error: 'User is not a part of this trip.' });
@@ -386,6 +447,9 @@ export const tripController = {
   async getTripTimeline(req, res) {
     try {
       const { tripId } = req.params;
+      const auth = authorizeTripAccess(tripId, req.user.id);
+      if (auth.errorStatus) return res.status(auth.errorStatus).json({ error: auth.errorMessage });
+
       const events = db.tables.get('trip_events')
         .filter(e => e.trip_id === tripId)
         .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
@@ -399,6 +463,9 @@ export const tripController = {
   async getTripStops(req, res) {
     try {
       const { tripId } = req.params;
+      const auth = authorizeTripAccess(tripId, req.user.id);
+      if (auth.errorStatus) return res.status(auth.errorStatus).json({ error: auth.errorMessage });
+
       const stops = db.tables.get('stops')
         .filter(s => s.trip_id === tripId)
         .sort((a, b) => new Date(b.started_at) - new Date(a.started_at));
@@ -412,6 +479,9 @@ export const tripController = {
   async getTripLocations(req, res) {
     try {
       const { tripId } = req.params;
+      const auth = authorizeTripAccess(tripId, req.user.id);
+      if (auth.errorStatus) return res.status(auth.errorStatus).json({ error: auth.errorMessage });
+
       const liveLocations = await redisStore.hgetall(`trip:${tripId}:locations`);
       return res.json({ locations: liveLocations });
     } catch (err) {
@@ -422,6 +492,9 @@ export const tripController = {
   async getTripLocationHistory(req, res) {
     try {
       const { tripId } = req.params;
+      const auth = authorizeTripAccess(tripId, req.user.id);
+      if (auth.errorStatus) return res.status(auth.errorStatus).json({ error: auth.errorMessage });
+
       const history = db.tables.get('locations')
         .filter(l => l.trip_id === tripId)
         .slice(-200); // Last 200 telemetry points
@@ -437,14 +510,19 @@ export const tripController = {
       const userGroupMemberships = db.tables.get('group_members').filter(m => m.user_id === req.user.id);
       const groupIds = userGroupMemberships.map(m => m.group_id);
 
-      const allTrips = db.tables.get('trips').filter(t => groupIds.includes(t.group_id));
+      const allTrips = db.tables.get('trips').filter(t =>
+        groupIds.includes(t.group_id) ||
+        ((t.trip_type === 'solo' || t.tripType === 'solo' || !t.group_id) && (t.created_by === req.user.id || t.owner_id === req.user.id))
+      );
       const allGroups = db.tables.get('groups');
 
       const enriched = allTrips.map(trip => {
-        const group = allGroups.find(g => g.id === trip.group_id);
+        const isSolo = trip.trip_type === 'solo' || trip.tripType === 'solo' || !trip.group_id;
+        const group = isSolo ? null : allGroups.find(g => g.id === trip.group_id);
         return {
           ...trip,
-          group_name: group ? group.name : 'Group'
+          tripType: isSolo ? 'solo' : 'group',
+          group_name: isSolo ? 'Solo Trip' : (group ? group.name : 'Group')
         };
       });
 
@@ -459,11 +537,18 @@ export const tripController = {
 
   async getRecommendedTrips(req, res) {
     try {
+      const userGroupIds = new Set(
+        db.tables.get('group_members')
+          .filter(m => m.user_id === req.user.id)
+          .map(m => m.group_id)
+      );
       const cutoff = Date.now() - (30 * 24 * 60 * 60 * 1000);
       const routeMap = new Map();
 
       db.tables.get('trips')
         .filter(trip => {
+          const isOwnSolo = (trip.trip_type === 'solo' || trip.tripType === 'solo' || !trip.group_id) && (trip.created_by === req.user.id || trip.owner_id === req.user.id);
+          if (!userGroupIds.has(trip.group_id) && !isOwnSolo) return false;
           const createdAt = new Date(trip.created_at || trip.started_at || 0).getTime();
           return Number.isFinite(createdAt) && createdAt >= cutoff;
         })
@@ -497,25 +582,18 @@ export const tripController = {
   async getTripPOIs(req, res) {
     try {
       const { tripId } = req.params;
-      const trip = db.tables.get('trips').find(t => t.id === tripId);
-      if (!trip) {
-        return res.status(404).json({ error: 'Trip not found.' });
+      const auth = authorizeTripAccess(tripId, req.user.id);
+      if (auth.errorStatus) {
+        return res.status(auth.errorStatus).json({ error: auth.errorMessage });
       }
-
-      // Verify membership
-      const membership = db.tables.get('group_members').find(
-        m => m.group_id === trip.group_id && m.user_id === req.user.id
-      );
-
-      if (!membership) {
-        return res.status(403).json({ error: 'You do not have access to this trip.' });
-      }
+      const { trip } = auth;
 
       const pois = await mapService.searchRouteCorridorPOIs(
         trip.origin_lat,
         trip.origin_lng,
         trip.destination_lat,
-        trip.destination_lng
+        trip.destination_lng,
+        trip.route_polyline
       );
       return res.json({ pois });
     } catch (err) {
@@ -527,19 +605,11 @@ export const tripController = {
   async syncLocations(req, res) {
     try {
       const { tripId } = req.params;
-      const trip = db.tables.get('trips').find(t => t.id === tripId);
-      if (!trip) {
-        return res.status(404).json({ error: 'Trip not found.' });
+      const auth = authorizeTripAccess(tripId, req.user.id);
+      if (auth.errorStatus) {
+        return res.status(auth.errorStatus).json({ error: auth.errorMessage });
       }
-
-      // Verify membership
-      const membership = db.tables.get('group_members').find(
-        m => m.group_id === trip.group_id && m.user_id === req.user.id
-      );
-
-      if (!membership) {
-        return res.status(403).json({ error: 'You do not have access to this trip.' });
-      }
+      const { trip } = auth;
 
       const tripMember = db.tables.get('trip_members').find(
         member => member.trip_id === tripId && member.user_id === req.user.id
@@ -581,7 +651,7 @@ export const tripController = {
         }
 
         const ts = typeof rawTs === 'number' ? rawTs : new Date(rawTs).getTime();
-        if (isNaN(ts) || ts <= 0) {
+        if (isNaN(ts) || ts <= 0 || ts > Date.now() + 60_000) {
           return res.status(400).json({ error: `Invalid timestamp at index ${i}.` });
         }
 
@@ -635,7 +705,7 @@ export const tripController = {
       });
     } catch (err) {
       console.error('[TripController] syncLocations error:', err);
-      return res.status(500).json({ error: err.message || 'Failed to sync offline locations.' });
+      return res.status(500).json({ error: 'Failed to sync offline locations.' });
     }
   },
 
@@ -644,6 +714,8 @@ export const tripController = {
       const allTripMembers = db.tables.get('trip_members');
       const allTrips = db.tables.get('trips');
       const allGroups = db.tables.get('groups');
+      const allStops = db.tables.get('stops');
+      const allEvents = db.tables.get('trip_events');
 
       // Scope to completed trips the user actually took part in (via trip_members)
       const userTripMemberEntries = allTripMembers.filter(tm => tm.user_id === req.user.id);
@@ -653,10 +725,32 @@ export const tripController = {
         .filter(t => joinedTripIds.has(t.id) && t.status === 'COMPLETED')
         .map(t => {
           const group = allGroups.find(g => g.id === t.group_id);
+          const tripStops = allStops.filter(s => s.trip_id === t.id && (s.duration_seconds || 0) > 0);
+          const totalStopSeconds = tripStops.reduce((sum, s) => sum + (s.duration_seconds || 0), 0);
+          const longestStopRaw = tripStops.reduce((best, s) => (!best || (s.duration_seconds || 0) > (best.duration_seconds || 0) ? s : best), null);
+          const arrivalOrder = allEvents
+            .filter(e => e.trip_id === t.id && e.event_type === 'MEMBER_ARRIVED')
+            .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
+            .map((e, idx) => ({
+              order: idx + 1,
+              userId: e.user_id,
+              userName: e.user_name || 'Traveler',
+              arrivedAt: e.metadata?.arrivedAt || e.created_at
+            }));
+
           return {
             ...t,
             group_name: group?.name || 'Group',
-            distanceKm: parseDistanceKm(t.distance)
+            distanceKm: parseDistanceKm(t.distance),
+            summary: {
+              totalStopSeconds,
+              stopCount: tripStops.length,
+              longestStop: longestStopRaw ? {
+                locationName: longestStopRaw.location_name || 'Rest Stop',
+                durationSeconds: longestStopRaw.duration_seconds || 0
+              } : null,
+              arrivalOrder
+            }
           };
         })
         .sort((a, b) => {

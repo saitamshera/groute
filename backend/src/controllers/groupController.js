@@ -1,9 +1,10 @@
+import crypto from 'crypto';
 import { z } from 'zod';
 import db from '../models/db.js';
 
 export const createGroupSchema = z.object({
   body: z.object({
-    name: z.string().min(2, 'Group name must be at least 2 characters')
+    name: z.string().trim().min(2, 'Group name must be at least 2 characters').max(80)
   })
 });
 
@@ -14,16 +15,14 @@ export const joinGroupSchema = z.object({
 });
 
 function generateInviteCode(groupName) {
-  const prefix = groupName.replace(/[^a-zA-Z0-9]/g, '').slice(0, 6).toUpperCase();
-  const randomSuffix = Math.floor(10 + Math.random() * 90);
-  const code = `${prefix || 'GRP'}${randomSuffix}`;
-  
-  // Ensure uniqueness
-  const existing = db.tables.get('groups').find(g => g.invite_code === code);
-  if (existing) {
-    return `${prefix || 'GRP'}${Math.floor(100 + Math.random() * 900)}`;
+  const prefix = groupName.replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase() || 'GRP';
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
+    const code = `${prefix}${suffix}`;
+    const existing = db.tables.get('groups').find(g => g.invite_code === code);
+    if (!existing) return code;
   }
-  return code;
+  return `${prefix}${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 }
 
 export const groupController = {

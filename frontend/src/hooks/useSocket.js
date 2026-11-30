@@ -12,6 +12,7 @@ export function useSocket(tripId) {
     updateStop,
     updateMemberStatus,
     setConnectionStatus,
+    setOnlineUserIds,
     addChatMessage,
     setChatMessages
   } = useTripStore();
@@ -46,6 +47,12 @@ export function useSocket(tripId) {
       if (data && data.locations) {
         setLiveLocations(data.locations);
       }
+      if (data && (data.groupCenter !== undefined || data.groupEta !== undefined)) {
+        setGroupCenterAndEta(data.groupCenter ?? null, data.groupEta ?? null);
+      }
+      if (data && Array.isArray(data.onlineUserIds)) {
+        setOnlineUserIds(data.onlineUserIds);
+      }
     }
 
     function onLocationUpdate(data) {
@@ -60,6 +67,15 @@ export function useSocket(tripId) {
     function onTripState(data) {
       if (data) {
         setGroupCenterAndEta(data.groupCenter, data.groupEta);
+        if (Array.isArray(data.onlineUserIds)) {
+          setOnlineUserIds(data.onlineUserIds);
+        }
+      }
+    }
+
+    function onTripPresence(data) {
+      if (data && Array.isArray(data.onlineUserIds)) {
+        setOnlineUserIds(data.onlineUserIds);
       }
     }
 
@@ -118,6 +134,7 @@ export function useSocket(tripId) {
     socket.on('locations:snapshot', onLocationsSnapshot);
     socket.on('location:update', onLocationUpdate);
     socket.on('trip:state', onTripState);
+    socket.on('trip:presence', onTripPresence);
     socket.on('trip:event', onTripEvent);
     socket.on('stop:started', onStopStarted);
     socket.on('stop:ended', onStopEnded);
@@ -140,6 +157,7 @@ export function useSocket(tripId) {
       socket.off('locations:snapshot', onLocationsSnapshot);
       socket.off('location:update', onLocationUpdate);
       socket.off('trip:state', onTripState);
+      socket.off('trip:presence', onTripPresence);
       socket.off('trip:event', onTripEvent);
       socket.off('stop:started', onStopStarted);
       socket.off('stop:ended', onStopEnded);

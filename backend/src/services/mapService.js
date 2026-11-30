@@ -1,7 +1,32 @@
-import { haversineDistanceKm } from '../utils/geo.js';
+import {
+  haversineDistanceKm,
+  parsePolyline,
+  remainingDistanceAlongPolylineKm
+} from '../utils/geo.js';
 
 const geocodeCache = new Map();
 const poiCache = new Map();
+const routeCache = new Map();
+const ROUTE_CACHE_TTL_MS = 30 * 60 * 1000;
+const ROUTE_CACHE_MAX_SIZE = 200;
+
+function getCachedRoute(key) {
+  const entry = routeCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.cachedAt > ROUTE_CACHE_TTL_MS) {
+    routeCache.delete(key);
+    return null;
+  }
+  return entry.value;
+}
+
+function setCachedRoute(key, value) {
+  if (routeCache.size >= ROUTE_CACHE_MAX_SIZE) {
+    const oldestKey = routeCache.keys().next().value;
+    if (oldestKey) routeCache.delete(oldestKey);
+  }
+  routeCache.set(key, { value, cachedAt: Date.now() });
+}
 const isDemoModeEnabled = () => process.env.DEMO_MODE === 'true';
 
 // Known waypoint database for instant and realistic offline reverse geocoding
@@ -172,39 +197,60 @@ export const mapService = {
   },
 
   /**
-   * Calculate Route Polyline & details between Origin and Destination via Geoapify
+   * Calculate Route Polyline & details between Origin and Destination via Geoapify or OSRM fallback
    */
   async calculateRoute(origin, destination) {
-    const originLat = typeof origin === 'object' ? origin.lat : null;
-    const originLng = typeof origin === 'object' ? origin.lng : null;
-    const destLat = typeof destination === 'object' ? destination.lat : null;
-    const destLng = typeof destination === 'object' ? destination.lng : null;
+    const originLat = typeof origin === 'object' ? Number(origin.lat) : null;
+    const originLng = typeof origin === 'object' ? Number(origin.lng) : null;
+    const destLat = typeof destination === 'object' ? Number(destination.lat) : null;
+    const destLng = typeof destination === 'object' ? Number(destination.lng) : null;
+
+    if (!isValidCoordinate(originLat, originLng) || !isValidCoordinate(destLat, destLng)) {
+      return null;
+    }
+
+    const routeCacheKey = `${originLat.toFixed(4)},${originLng.toFixed(4)}->${destLat.toFixed(4)},${destLng.toFixed(4)}`;
+    const cachedRoute = getCachedRoute(routeCacheKey);
+    if (cachedRoute) {
+      return cachedRoute;
+    }
 
     const apiKey = getApiKey();
 
-    if (apiKey && isValidCoordinate(originLat, originLng) && isValidCoordinate(destLat, destLng)) {
+    if (apiKey) {
       try {
         const url = `https://api.geoapify.com/v1/routing?waypoints=${originLat},${originLng}|${destLat},${destLng}&mode=drive&apiKey=${apiKey}`;
-        const response = await fetch(url, { signal: AbortSignal.timeout(6000) });
+        const response = await fetch(url, { signal: AbortSignal.timeout(4000) });
 
         if (response.ok) {
           const data = await response.json();
           if (data.features && data.features.length > 0) {
-            const routeProps = data.features[0].properties;
+            const feature = data.features[0];
+            const routeProps = feature.properties;
             const distKm = Math.round(routeProps.distance / 1000);
             const timeSec = routeProps.time;
             const hours = Math.floor(timeSec / 3600);
             const mins = Math.round((timeSec % 3600) / 60);
 
-            return {
-              polyline: '',
+            let coords = [];
+            const geom = feature.geometry;
+            if (geom?.type === 'MultiLineString' && Array.isArray(geom.coordinates)) {
+              coords = geom.coordinates.flat().map(([lng, lat]) => [lat, lng]);
+            } else if (geom?.type === 'LineString' && Array.isArray(geom.coordinates)) {
+              coords = geom.coordinates.map(([lng, lat]) => [lat, lng]);
+            }
+
+            const result = {
+              polyline: coords.length >= 2 ? JSON.stringify(coords) : '',
               distance: `${distKm} km`,
-              duration: `${hours} hours ${mins} mins`,
+              duration: hours > 0 ? `${hours} hours ${mins} mins` : `${mins} mins`,
               start_address: typeof origin === 'string' ? origin : 'Origin Point',
               end_address: typeof destination === 'string' ? destination : 'Destination Point',
               start_location: { lat: originLat, lng: originLng },
               end_location: { lat: destLat, lng: destLng }
             };
+            setCachedRoute(routeCacheKey, result);
+            return result;
           }
         }
       } catch (err) {
@@ -212,15 +258,47 @@ export const mapService = {
       }
     }
 
-    if (!isDemoModeEnabled() || !isValidCoordinate(originLat, originLng) || !isValidCoordinate(destLat, destLng)) {
+    // OSRM fallback (real road route without API key)
+    try {
+      const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${originLng},${originLat};${destLng},${destLat}?overview=full&geometries=geojson`;
+      const response = await fetch(osrmUrl, { signal: AbortSignal.timeout(4000) });
+      if (response.ok) {
+        const data = await response.json();
+        if (data.code === 'Ok' && data.routes?.[0]?.geometry?.coordinates?.length >= 2) {
+          const route = data.routes[0];
+          const coords = route.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+          const distKm = Math.round((route.distance || 0) / 1000);
+          const timeSec = route.duration || 0;
+          const hours = Math.floor(timeSec / 3600);
+          const mins = Math.round((timeSec % 3600) / 60);
+
+          const result = {
+            polyline: JSON.stringify(coords),
+            distance: `${distKm} km`,
+            duration: hours > 0 ? `${hours} hours ${mins} mins` : `${mins} mins`,
+            start_address: typeof origin === 'string' ? origin : 'Origin Point',
+            end_address: typeof destination === 'string' ? destination : 'Destination Point',
+            start_location: { lat: originLat, lng: originLng },
+            end_location: { lat: destLat, lng: destLng }
+          };
+          setCachedRoute(routeCacheKey, result);
+          return result;
+        }
+      }
+    } catch (err) {
+      console.warn('[MapService] OSRM Routing API failed:', err.message);
+    }
+
+    if (!isDemoModeEnabled()) {
       return null;
     }
 
-    // Demo-only approximate route metrics.
-    const distanceKm = Math.round(haversineDistanceKm(originLat, originLng, destLat, destLng) * 1.25);
-    const estimatedHours = Math.round(distanceKm / 45);
+    // Demo-only approximate route metrics when offline/unreachable.
+    const distanceKm = Math.round(haversineDistanceKm(originLat, originLng, destLat, destLng));
+    const estimatedHours = Math.max(1, Math.round(distanceKm / 45));
 
     return {
+      polyline: '',
       distance: `${distanceKm} km`,
       duration: `${estimatedHours} hours`,
       start_address: typeof origin === 'string' ? origin : 'Demo origin',
@@ -232,58 +310,174 @@ export const mapService = {
   },
 
   /**
-   * Calculate ETA for an individual from current coordinate to destination
+   * Parse baseline average speed (km/h) from saved route distance & duration strings,
+   * clamped to [20, 90] km/h (falls back to 45 km/h if duration is missing).
    */
-  calculateIndividualEta(currentLat, currentLng, destLat, destLng, currentSpeedKmh = 45) {
+  getRouteBaselineSpeedKmh(distanceStr, durationStr) {
+    const distMatch = typeof distanceStr === 'string' ? distanceStr.match(/(\d+(?:\.\d+)?)/) : null;
+    const distKm = typeof distanceStr === 'number' ? distanceStr : (distMatch ? parseFloat(distMatch[1]) : 0);
+
+    let durationHours = 0;
+    if (typeof durationStr === 'number' && durationStr > 0) {
+      durationHours = durationStr / 3600;
+    } else if (typeof durationStr === 'string' && durationStr.trim()) {
+      const hrMatch = durationStr.match(/(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours)/i);
+      const minMatch = durationStr.match(/(\d+(?:\.\d+)?)\s*(?:m|min|mins|minute|minutes)/i);
+      const h = hrMatch ? parseFloat(hrMatch[1]) : 0;
+      const m = minMatch ? parseFloat(minMatch[1]) : 0;
+      durationHours = h + m / 60;
+    }
+
+    if (distKm > 0 && durationHours > 0) {
+      return Math.min(90, Math.max(20, distKm / durationHours));
+    }
+    return 45;
+  },
+
+  /**
+   * Compute rolling smoothed speed in km/h clamped to [20, 90].
+   * - >= 2 valid positive samples: rolling average clamped [20, 90]
+   * - 1 valid sample >= 5 km/h: use immediately clamped [20, 90]
+   * - 0 moving samples: fall back immediately to baselineSpeedKmh (clamped [20, 90], default 45)
+   */
+  computeSmoothedSpeedKmh(speedHistory = [], currentSpeedKmh = null, baselineSpeedKmh = 45) {
+    const samples = [];
+    if (Array.isArray(speedHistory)) {
+      for (const s of speedHistory) {
+        const val = typeof s === 'object' && s !== null ? Number(s.speed) : Number(s);
+        if (Number.isFinite(val) && val > 0) {
+          samples.push(val);
+        }
+      }
+    }
+    if (samples.length === 0 && Number.isFinite(Number(currentSpeedKmh)) && Number(currentSpeedKmh) > 0) {
+      samples.push(Number(currentSpeedKmh));
+    }
+
+    if (samples.length >= 2) {
+      const avg = samples.reduce((sum, v) => sum + v, 0) / samples.length;
+      return Math.min(90, Math.max(20, avg));
+    }
+
+    if (samples.length === 1 && samples[0] >= 5) {
+      return Math.min(90, Math.max(20, samples[0]));
+    }
+
+    const fallback = Number.isFinite(Number(baselineSpeedKmh)) && Number(baselineSpeedKmh) > 0
+      ? Number(baselineSpeedKmh)
+      : 45;
+    return Math.min(90, Math.max(20, fallback));
+  },
+
+  /**
+   * Calculate ETA for an individual from current coordinate to destination.
+   * Uses saved road polyline when available; marks legacy empty-polyline trips as estimates.
+   */
+  calculateIndividualEta(currentLat, currentLng, destLat, destLng, speedOrOptions = {}) {
     if (!isValidCoordinate(currentLat, currentLng) || !isValidCoordinate(destLat, destLng)) {
       return {
         distanceKm: 0,
-        totalMinutes: 0,
-        formattedEta: 'N/A',
-        arrivalTimestamp: new Date().toISOString()
+        totalMinutes: null,
+        formattedEta: 'ETA unavailable',
+        etaAt: null,
+        arrivalTimestamp: null,
+        isEstimate: false
       };
     }
 
-    const distanceKm = haversineDistanceKm(currentLat, currentLng, destLat, destLng);
-    const roadDistanceKm = distanceKm * 1.25;
+    const opts = typeof speedOrOptions === 'number'
+      ? { currentSpeedKmh: speedOrOptions }
+      : (speedOrOptions || {});
 
-    let effectiveSpeed = currentSpeedKmh > 10 ? currentSpeedKmh : 40;
-    if (currentLat > 31.2) {
-      effectiveSpeed = Math.min(effectiveSpeed, 35);
+    const polylineCoords = parsePolyline(opts.routePolyline);
+    let remainingKm;
+    let isEstimate = false;
+
+    if (polylineCoords) {
+      remainingKm = remainingDistanceAlongPolylineKm(currentLat, currentLng, polylineCoords);
+    }
+    if (remainingKm === null || remainingKm === undefined) {
+      remainingKm = haversineDistanceKm(currentLat, currentLng, destLat, destLng);
+      isEstimate = true;
     }
 
-    const hours = roadDistanceKm / effectiveSpeed;
-    const totalMinutes = Math.round(hours * 60);
+    const baselineSpeed = Number.isFinite(Number(opts.baselineSpeedKmh)) && Number(opts.baselineSpeedKmh) > 0
+      ? Number(opts.baselineSpeedKmh)
+      : this.getRouteBaselineSpeedKmh(opts.tripDistance, opts.tripDuration);
 
+    const effectiveSpeed = this.computeSmoothedSpeedKmh(opts.speedHistory, opts.currentSpeedKmh, baselineSpeed);
+
+    const hours = remainingKm / effectiveSpeed;
+    const totalMinutes = Math.round(hours * 60);
     const h = Math.floor(totalMinutes / 60);
     const m = totalMinutes % 60;
+    const etaAt = new Date(Date.now() + totalMinutes * 60 * 1000).toISOString();
 
     return {
-      distanceKm: Math.round(roadDistanceKm * 10) / 10,
+      distanceKm: Math.round(remainingKm * 10) / 10,
       totalMinutes,
       formattedEta: h > 0 ? `${h}h ${m}m` : `${m} mins`,
-      arrivalTimestamp: new Date(Date.now() + totalMinutes * 60 * 1000).toISOString()
+      etaAt,
+      arrivalTimestamp: etaAt,
+      isEstimate,
+      smoothedSpeedKmh: Math.round(effectiveSpeed * 10) / 10
     };
   },
 
   /**
-   * Calculate Clustered Group ETA
+   * Calculate Clustered Group ETA (80th percentile of active non-ARRIVED members' individual ETAs)
    */
-  calculateGroupEta(activeMembers, destLat, destLng) {
+  calculateGroupEta(activeMembers, destLat, destLng, options = {}) {
     if (!activeMembers || activeMembers.length === 0) {
-      return { formattedEta: 'Calculating...', totalMinutes: 0 };
+      return {
+        formattedEta: 'ETA unavailable',
+        totalMinutes: null,
+        etaAt: null,
+        arrivalTimestamp: null,
+        isEstimate: false
+      };
     }
 
-    const memberEtas = activeMembers.map(m => {
-      const eta = this.calculateIndividualEta(
-        m.latitude,
-        m.longitude,
-        destLat,
-        destLng,
-        m.speed || 40
-      );
-      return eta.totalMinutes;
-    });
+    const eligible = activeMembers.filter(m => m && m.status !== 'ARRIVED');
+    if (eligible.length === 0) {
+      return {
+        formattedEta: 'Arrived',
+        totalMinutes: 0,
+        etaAt: new Date().toISOString(),
+        arrivalTimestamp: new Date().toISOString(),
+        isEstimate: false
+      };
+    }
+
+    const memberEtas = [];
+    let anyEstimate = false;
+
+    for (const m of eligible) {
+      if (Number.isFinite(m.etaMinutes) && m.etaMinutes >= 0) {
+        memberEtas.push(m.etaMinutes);
+        if (m.isEtaEstimate) anyEstimate = true;
+      } else if (isValidCoordinate(m.latitude, m.longitude) && isValidCoordinate(destLat, destLng)) {
+        const eta = this.calculateIndividualEta(m.latitude, m.longitude, destLat, destLng, {
+          currentSpeedKmh: m.speed,
+          speedHistory: m.speedHistory,
+          routePolyline: options.routePolyline
+        });
+        if (Number.isFinite(eta.totalMinutes)) {
+          memberEtas.push(eta.totalMinutes);
+          if (eta.isEstimate) anyEstimate = true;
+        }
+      }
+    }
+
+    if (memberEtas.length === 0) {
+      return {
+        formattedEta: 'ETA unavailable',
+        totalMinutes: null,
+        etaAt: null,
+        arrivalTimestamp: null,
+        isEstimate: anyEstimate
+      };
+    }
 
     memberEtas.sort((a, b) => a - b);
     const slowestIndex = Math.min(memberEtas.length - 1, Math.floor(memberEtas.length * 0.8));
@@ -291,11 +485,14 @@ export const mapService = {
 
     const h = Math.floor(groupMinutes / 60);
     const m = groupMinutes % 60;
+    const etaAt = new Date(Date.now() + groupMinutes * 60 * 1000).toISOString();
 
     return {
       formattedEta: h > 0 ? `${h}h ${m}m` : `${m} mins`,
       totalMinutes: groupMinutes,
-      arrivalTimestamp: new Date(Date.now() + groupMinutes * 60 * 1000).toISOString()
+      etaAt,
+      arrivalTimestamp: etaAt,
+      isEstimate: anyEstimate
     };
   },
 
@@ -391,24 +588,100 @@ export const mapService = {
   },
 
   /**
-   * Search Route Corridor POIs along highway
+   * Search Route Corridor POIs along highway (fuel, hotel, food)
    */
-  async searchRouteCorridorPOIs(originLat, originLng, destLat, destLng) {
+  async searchRouteCorridorPOIs(originLat, originLng, destLat, destLng, routePolyline = null) {
+    const oLat = Number(originLat);
+    const oLng = Number(originLng);
+    const dLat = Number(destLat);
+    const dLng = Number(destLng);
+
+    const apiKey = getApiKey();
+    if (apiKey && isValidCoordinate(oLat, oLng) && isValidCoordinate(dLat, dLng)) {
+      const cacheKey = `corridor:${oLat.toFixed(2)},${oLng.toFixed(2)}->${dLat.toFixed(2)},${dLng.toFixed(2)}`;
+      if (poiCache.has(cacheKey)) {
+        return poiCache.get(cacheKey);
+      }
+
+      try {
+        const parsed = parsePolyline(routePolyline);
+        const samplePoints = parsed && parsed.length >= 4
+          ? [
+              parsed[Math.floor(parsed.length * 0.25)],
+              parsed[Math.floor(parsed.length * 0.5)],
+              parsed[Math.floor(parsed.length * 0.75)]
+            ]
+          : [[(oLat + dLat) / 2, (oLng + dLng) / 2]];
+
+        const categories = ['service.vehicle.fuel', 'accommodation.hotel', 'catering.restaurant', 'catering.fast_food'];
+        const results = [];
+        const seen = new Set();
+
+        for (const [ptLat, ptLng] of samplePoints) {
+          const url = `https://api.geoapify.com/v2/places?categories=${categories.join(',')}&filter=circle:${ptLng},${ptLat},5000&limit=12&apiKey=${apiKey}`;
+          const response = await fetch(url, { signal: AbortSignal.timeout(4000) });
+          if (!response.ok) continue;
+          const data = await response.json();
+          for (const f of (data.features || [])) {
+            const p = f.properties;
+            const id = p.place_id || `${p.lat},${p.lon}`;
+            if (seen.has(id)) continue;
+            seen.add(id);
+
+            const cats = p.categories || [];
+            const isFuel = cats.some(c => c.includes('fuel') || c.includes('charging'));
+            const isHotel = cats.some(c => c.includes('hotel') || c.includes('accommodation'));
+            const category = isFuel ? 'fuel' : isHotel ? 'hotel' : 'food';
+            const distStart = Math.round(haversineDistanceKm(oLat, oLng, p.lat, p.lon) * 10) / 10;
+
+            results.push({
+              id,
+              name: p.name || (category === 'fuel' ? 'Fuel Station' : category === 'hotel' ? 'Hotel' : 'Restaurant'),
+              category,
+              type: category,
+              brand: p.brand || p.operator || null,
+              categoryText: category === 'fuel' ? 'Fuel Pump' : category === 'hotel' ? 'Hotel & Stay' : 'Food & Dining',
+              lat: p.lat,
+              lng: p.lon,
+              latitude: p.lat,
+              longitude: p.lon,
+              distanceFromStartKm: distStart,
+              detourMeters: Math.round(p.distance || 150),
+              address: p.formatted || p.address_line2 || ''
+            });
+          }
+        }
+
+        if (results.length > 0) {
+          poiCache.set(cacheKey, results);
+          return results;
+        }
+      } catch (err) {
+        console.warn('[MapService] Corridor POI lookup failed:', err.message);
+      }
+    }
+
     if (!isDemoModeEnabled()) return [];
 
     const defaultPOIs = [
-      { id: 'poi-murthal-fuel', name: 'HP Petrol Pump (Sukhdev Hub)', type: 'FUEL', categoryText: 'Petrol Station', icon: '⛽', latitude: 29.0270, longitude: 77.0710, address: 'NH44 Murthal, Haryana' },
-      { id: 'poi-murthal-hotel', name: 'Hotel Highway King', type: 'HOTEL', categoryText: 'Hotel', icon: '🏨', latitude: 29.0280, longitude: 77.0725, address: 'Murthal Corridor, Haryana' },
-      { id: 'poi-karnal-fuel', name: 'Bharat Petroleum Oasis', type: 'FUEL', categoryText: 'Petrol Station', icon: '⛽', latitude: 29.6860, longitude: 76.9910, address: 'Karnal Highway Oasis' },
-      { id: 'poi-karnal-hotel', name: 'Karnal Haveli Resort', type: 'HOTEL', categoryText: 'Hotel', icon: '🏨', latitude: 29.6870, longitude: 76.9920, address: 'GT Road, Karnal' },
-      { id: 'poi-swarghat-fuel', name: 'IndianOil Swarghat Hub', type: 'FUEL', categoryText: 'Petrol Station', icon: '⛽', latitude: 31.2340, longitude: 76.7180, address: 'NH21 Swarghat, HP' },
-      { id: 'poi-bilaspur-hotel', name: 'Himachal Tourism Hotel', type: 'HOTEL', categoryText: 'Hotel', icon: '🏨', latitude: 31.3410, longitude: 76.7610, address: 'Bilaspur Lake Road' },
-      { id: 'poi-mandi-fuel', name: 'HP Petrol Pump Mandi', type: 'FUEL', categoryText: 'Petrol Station', icon: '⛽', latitude: 31.7090, longitude: 76.9330, address: 'Mandi Highway By-Pass' },
-      { id: 'poi-kullu-hotel', name: 'River View Resort', type: 'HOTEL', categoryText: 'Hotel', icon: '🏨', latitude: 31.9590, longitude: 77.1105, address: 'Kullu Valley Highway' },
-      { id: 'poi-manali-fuel', name: 'IndianOil Fuel Station', type: 'FUEL', categoryText: 'Petrol Station', icon: '⛽', latitude: 32.2380, longitude: 77.1870, address: 'Mall Road Approach, Manali' },
-      { id: 'poi-manali-hotel', name: 'Snow Valley Resort', type: 'HOTEL', categoryText: 'Hotel', icon: '🏨', latitude: 32.2400, longitude: 77.1895, address: 'Mall Road, Manali' }
+      { id: 'poi-murthal-fuel', name: 'HP Petrol Pump (Sukhdev Hub)', brand: 'HPCL', category: 'fuel', type: 'fuel', categoryText: 'Fuel Pump', latitude: 29.0270, longitude: 77.0710, distanceFromStartKm: 46, detourMeters: 80, address: 'NH44 Murthal, Haryana' },
+      { id: 'poi-murthal-food', name: 'Amrik Sukhdev Dhaba', brand: 'Sukhdev', category: 'food', type: 'food', categoryText: 'Food & Dining', latitude: 29.0264, longitude: 77.0702, distanceFromStartKm: 46, detourMeters: 50, address: 'NH44 Murthal, Haryana' },
+      { id: 'poi-murthal-hotel', name: 'Hotel Highway King', brand: null, category: 'hotel', type: 'hotel', categoryText: 'Hotel & Stay', latitude: 29.0280, longitude: 77.0725, distanceFromStartKm: 47, detourMeters: 140, address: 'Murthal Corridor, Haryana' },
+      { id: 'poi-karnal-food', name: "McDonald's Highway Oasis", brand: "McDonald's", category: 'food', type: 'food', categoryText: 'Food & Dining', latitude: 29.6852, longitude: 76.9902, distanceFromStartKm: 122, detourMeters: 90, address: 'Karnal Tollway, NH44' },
+      { id: 'poi-karnal-fuel', name: 'Bharat Petroleum Oasis', brand: 'BPCL', category: 'fuel', type: 'fuel', categoryText: 'Fuel Pump', latitude: 29.6860, longitude: 76.9910, distanceFromStartKm: 122, detourMeters: 100, address: 'Karnal Highway Oasis' },
+      { id: 'poi-karnal-hotel', name: 'Karnal Haveli Resort', brand: 'Haveli', category: 'hotel', type: 'hotel', categoryText: 'Hotel & Stay', latitude: 29.6870, longitude: 76.9920, distanceFromStartKm: 123, detourMeters: 160, address: 'GT Road, Karnal' },
+      { id: 'poi-ambala-food', name: "Haldiram's Express NH44", brand: "Haldiram's", category: 'food', type: 'food', categoryText: 'Food & Dining', latitude: 30.3782, longitude: 76.7767, distanceFromStartKm: 201, detourMeters: 120, address: 'Ambala Cantt Highway' },
+      { id: 'poi-chandigarh-food', name: 'Burger King Bypass', brand: 'Burger King', category: 'food', type: 'food', categoryText: 'Food & Dining', latitude: 30.7333, longitude: 76.7794, distanceFromStartKm: 245, detourMeters: 180, address: 'Chandigarh Bypass' },
+      { id: 'poi-swarghat-fuel', name: 'IndianOil Swarghat Hub', brand: 'IndianOil', category: 'fuel', type: 'fuel', categoryText: 'Fuel Pump', latitude: 31.2340, longitude: 76.7180, distanceFromStartKm: 312, detourMeters: 70, address: 'NH21 Swarghat, HP' },
+      { id: 'poi-bilaspur-hotel', name: 'Himachal Tourism Hotel', brand: 'HPTDC', category: 'hotel', type: 'hotel', categoryText: 'Hotel & Stay', latitude: 31.3410, longitude: 76.7610, distanceFromStartKm: 332, detourMeters: 150, address: 'Bilaspur Lake Road' },
+      { id: 'poi-mandi-fuel', name: 'HP Petrol Pump Mandi', brand: 'HPCL', category: 'fuel', type: 'fuel', categoryText: 'Fuel Pump', latitude: 31.7090, longitude: 76.9330, distanceFromStartKm: 392, detourMeters: 90, address: 'Mandi Highway By-Pass' },
+      { id: 'poi-kullu-hotel', name: 'River View Resort', brand: null, category: 'hotel', type: 'hotel', categoryText: 'Hotel & Stay', latitude: 31.9590, longitude: 77.1105, distanceFromStartKm: 446, detourMeters: 130, address: 'Kullu Valley Highway' },
+      { id: 'poi-manali-food', name: 'Cafe 1947 Riverside', brand: null, category: 'food', type: 'food', categoryText: 'Food & Dining', latitude: 32.2485, longitude: 77.1815, distanceFromStartKm: 486, detourMeters: 110, address: 'Old Manali Road' },
+      { id: 'poi-manali-fuel', name: 'IndianOil Fuel Station', brand: 'IndianOil', category: 'fuel', type: 'fuel', categoryText: 'Fuel Pump', latitude: 32.2380, longitude: 77.1870, distanceFromStartKm: 484, detourMeters: 60, address: 'Mall Road Approach, Manali' },
+      { id: 'poi-manali-hotel', name: 'Snow Valley Resort', brand: null, category: 'hotel', type: 'hotel', categoryText: 'Hotel & Stay', latitude: 32.2400, longitude: 77.1895, distanceFromStartKm: 485, detourMeters: 120, address: 'Mall Road, Manali' }
     ];
-    return defaultPOIs;
+
+    return defaultPOIs.map(p => ({ ...p, lat: p.latitude, lng: p.longitude }));
   }
 };
 

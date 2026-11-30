@@ -1,9 +1,19 @@
 import React, { useEffect } from 'react';
 import { AlertTriangle, MapPin, CheckCircle2, X, ArrowRight } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import useTripStore from '../../store/tripStore.js';
 
 export function AlertBanner() {
-  const { activeAlert, clearActiveAlert, focusMember, focusStop, focusLocation, stops } = useTripStore();
+  const { activeAlert, clearActiveAlert, focusMember, focusStop, focusLocation, stops } = useTripStore(
+    useShallow((s) => ({
+      activeAlert: s.activeAlert,
+      clearActiveAlert: s.clearActiveAlert,
+      focusMember: s.focusMember,
+      focusStop: s.focusStop,
+      focusLocation: s.focusLocation,
+      stops: s.stops
+    }))
+  );
 
   useEffect(() => {
     if (activeAlert) {
@@ -17,10 +27,10 @@ export function AlertBanner() {
   if (!activeAlert) return null;
 
   const typeStyles = {
-    warning: 'bg-white border-[#feefc3] text-[#202124] shadow-xl',
-    danger: 'bg-white border-[#fad2cf] text-[#202124] shadow-xl',
-    info: 'bg-white border-[#d2e3fc] text-[#202124] shadow-xl',
-    success: 'bg-white border-[#ceead6] text-[#202124] shadow-xl'
+    warning: 'bg-white border-[#E8EAED] text-[#202124] shadow-gmap',
+    danger: 'bg-white border-[#FAD2CF] text-[#202124] shadow-gmap',
+    info: 'bg-white border-[#E8EAED] text-[#202124] shadow-gmap',
+    success: 'bg-white border-[#E8EAED] text-[#202124] shadow-gmap'
   };
 
   const icons = {
@@ -55,7 +65,7 @@ export function AlertBanner() {
   };
 
   return (
-    <div className="fixed top-20 left-1/2 transform -translate-x-1/2 z-50 max-w-lg w-full px-4 animate-in fade-in slide-in-from-top-4 duration-300 pointer-events-auto">
+    <div className="absolute top-[72px] sm:top-20 left-1/2 transform -translate-x-1/2 z-50 max-w-lg w-full px-3 sm:px-4 animate-in fade-in slide-in-from-top-4 duration-300 pointer-events-auto">
       <div className={`p-3.5 sm:p-4 rounded-2xl border shadow-xl flex items-center justify-between gap-3.5 ${style}`}>
         <div className="flex items-center gap-3 min-w-0">
           <div className={`p-2 rounded-xl shrink-0 ${currentIconBg}`}>
@@ -67,21 +77,19 @@ export function AlertBanner() {
                 {activeAlert.title}
               </span>
             )}
-            <p className="text-xs sm:text-sm font-bold text-[#202124] leading-snug truncate">
+            <p className="text-xs sm:text-sm font-bold text-[#202124] leading-snug line-clamp-3 break-words">
               {activeAlert.message}
             </p>
             {(activeAlert.nearbyPetrol || activeAlert.nearbyHotel) && (
-              <div className="flex items-center gap-2 mt-1 text-[11px] font-medium text-[#5f6368]">
+              <div className="flex flex-wrap items-center gap-2 mt-1 text-[11px] font-normal text-[#5F6368]">
                 {activeAlert.nearbyPetrol && (
-                  <span className="flex items-center gap-0.5 text-[#202124] bg-[#f1f3f4] px-1.5 py-0.2 rounded-md">
-                    <span>⛽</span>
-                    <span>{activeAlert.nearbyPetrol.name} ({activeAlert.nearbyPetrol.distanceText})</span>
+                  <span className="text-[#202124] bg-[#F1F3F4] px-2 py-0.5 rounded-md">
+                    Fuel: {activeAlert.nearbyPetrol.name} ({activeAlert.nearbyPetrol.distanceText})
                   </span>
                 )}
                 {activeAlert.nearbyHotel && (
-                  <span className="flex items-center gap-0.5 text-[#202124] bg-[#f1f3f4] px-1.5 py-0.2 rounded-md">
-                    <span>🏨</span>
-                    <span>{activeAlert.nearbyHotel.name} ({activeAlert.nearbyHotel.distanceText})</span>
+                  <span className="text-[#202124] bg-[#F1F3F4] px-2 py-0.5 rounded-md">
+                    Stay: {activeAlert.nearbyHotel.name} ({activeAlert.nearbyHotel.distanceText})
                   </span>
                 )}
               </div>

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { Users, ChevronRight } from 'lucide-react';
+import { Users, CheckCircle2 } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import api from '../services/api.js';
 import useTripStore, { selectTravelers } from '../store/tripStore.js';
 import useAuthStore from '../store/authStore.js';
@@ -23,11 +24,29 @@ export function TripDashboard() {
     fetchTripDetails,
     isLoadingTrip,
     liveLocations,
+    onlineUserIds,
+    connectionStatus,
+    selectedMemberId,
+    selectedPOI,
     setDrawerOpen,
     setActiveDrawerTab
-  } = useTripStore();
+  } = useTripStore(
+    useShallow((s) => ({
+      trip: s.trip,
+      members: s.members,
+      fetchTripDetails: s.fetchTripDetails,
+      isLoadingTrip: s.isLoadingTrip,
+      liveLocations: s.liveLocations,
+      onlineUserIds: s.onlineUserIds,
+      connectionStatus: s.connectionStatus,
+      selectedMemberId: s.selectedMemberId,
+      selectedPOI: s.selectedPOI,
+      setDrawerOpen: s.setDrawerOpen,
+      setActiveDrawerTab: s.setActiveDrawerTab
+    }))
+  );
 
-  const { user } = useAuthStore();
+  const user = useAuthStore((s) => s.user);
   const isDemoModeEnabled = import.meta.env.VITE_DEMO_MODE === 'true';
   const [showSimPanel, setShowSimPanel] = useState(true);
 
@@ -60,7 +79,7 @@ export function TripDashboard() {
 
   if (isLoadingTrip || !trip) {
     return (
-      <div className="h-[calc(100vh-4rem)] flex items-center justify-center bg-[#f8f9fa] text-[#5f6368]">
+      <div className="h-[calc(100dvh-3.5rem)] flex items-center justify-center bg-[#f8f9fa] text-[#5f6368]">
         <div className="text-center space-y-3">
           <div className="w-8 h-8 border-4 border-[#1a73e8] border-t-transparent rounded-full animate-spin mx-auto" />
           <p className="text-sm font-medium text-[#202124]">Connecting to live convoy...</p>
@@ -69,7 +88,8 @@ export function TripDashboard() {
     );
   }
 
-  const travelers = selectTravelers(members, liveLocations, user?.id, trip?.destination);
+  const isSolo = trip?.tripType === 'solo' || trip?.trip_type === 'solo' || !trip?.group_id;
+  const travelers = selectTravelers(members, liveLocations, user?.id, trip?.destination, onlineUserIds, connectionStatus === 'connected');
   const leaderTraveler = travelers.find(t => t.isLeader);
   const arrivedCount = travelers.filter(t => t.status === 'ARRIVED').length;
   const movingCount = travelers.filter(t => t.status === 'MOVING' || t.status === 'REJOINED').length;
@@ -77,7 +97,7 @@ export function TripDashboard() {
   const splitCount = travelers.filter(t => t.status === 'SPLIT' || t.status === 'FALLING_BEHIND').length;
 
   return (
-    <div className="relative w-full h-[calc(100vh-3.5rem)] overflow-hidden bg-[#f1f3f4] select-none">
+    <div className="relative w-full h-[calc(100dvh-3.5rem)] overflow-hidden bg-[#f1f3f4] select-none pb-[env(safe-area-inset-bottom,0px)]">
       {/* 1. HERO FULL-BLEED MAP VIEWPORT */}
       <div className="absolute inset-0 z-0 w-full h-full">
         <GoogleMapContainer />
@@ -97,54 +117,37 @@ export function TripDashboard() {
 
       {/* 5. ALL CONVOY ARRIVED CELEBRATION FLOATING PILL */}
       {arrivedCount === travelers.length && travelers.length > 0 && (
-        <div className="absolute top-16 left-1/2 transform -translate-x-1/2 z-30 pointer-events-auto animate-in fade-in slide-in-from-top-2 duration-300">
-          <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-[#137333] text-white shadow-xl text-xs font-bold border border-[#ceead6]">
-            <span>🎉</span>
-            <span>All travelers have reached {trip.destination || 'the destination'}! ({arrivedCount}/{travelers.length})</span>
+        <div className="absolute top-[72px] left-1/2 -translate-x-1/2 z-30 pointer-events-auto">
+          <div className="flex items-center gap-2 px-4 py-2 rounded-full bg-[#188038] text-white shadow-gmap text-xs font-medium">
+            <CheckCircle2 className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+            <span>All travelers arrived at {trip.destination || 'destination'} ({arrivedCount}/{travelers.length})</span>
           </div>
         </div>
       )}
 
-      {/* 6. SLEEK BOTTOM CONVOY STATUS BAR (Google Maps style) */}
-      <div className="absolute bottom-5 left-5 z-20 pointer-events-auto flex flex-col gap-2">
-        <button
-          onClick={() => {
-            setActiveDrawerTab('MEMBERS');
-            setDrawerOpen(true);
-          }}
-          className="flex items-center gap-3 px-5 py-3 rounded-[28px] bg-white shadow-[0_2px_4px_rgba(0,0,0,0.2)] hover:shadow-[0_4px_8px_rgba(0,0,0,0.15)] text-xs font-bold text-[#202124] transition-shadow min-w-[300px] max-w-[400px]"
-        >
-          <div className="flex items-center gap-1.5 text-[#1a73e8]">
-            <Users className="w-4 h-4" />
-            <span>{travelers.length} Travelers</span>
-          </div>
+      {/* 6. BOTTOM-LEFT DEMO CONTROLS OR CONVOY SUMMARY PILL */}
+      {!selectedMemberId && !selectedPOI && (
+        <div className="absolute bottom-[calc(var(--sheet-h,56px)+12px)] md:bottom-5 left-3 sm:left-4 z-20 pointer-events-auto flex flex-col items-start gap-2">
+          {isDemoModeEnabled && showSimPanel && <DemoController />}
 
-          <div className="h-4 w-px bg-[#dadce0]" />
-
-          <div className="flex items-center gap-2 flex-1 justify-center">
-            {movingCount > 0 && (
-              <span className="text-[#137333] flex items-center gap-1">
-                <span>🟢</span>
-                <span>{movingCount} Moving</span>
-              </span>
-            )}
-            {stoppedCount > 0 && (
-              <span className="text-[#d93025] flex items-center gap-1">
-                <span>🔴</span>
-                <span>{stoppedCount} Stopped</span>
-              </span>
-            )}
-            {movingCount === 0 && stoppedCount === 0 && arrivedCount === 0 && (
-              <span className="text-[#5f6368]">Standby</span>
-            )}
-          </div>
-        </button>
-      </div>
-
-      {/* DEMO CONTROLLER - Centered at bottom */}
-      {isDemoModeEnabled && showSimPanel && (
-        <div className="absolute bottom-5 left-1/2 transform -translate-x-1/2 z-20 pointer-events-auto">
-          <DemoController />
+          <button
+            type="button"
+            onClick={() => {
+              setActiveDrawerTab('MEMBERS');
+              setDrawerOpen(true);
+            }}
+            className="hidden md:flex items-center gap-3 h-10 px-4 rounded-full bg-white shadow-gmap hover:bg-[#F8F9FA] text-xs font-medium text-[#202124] transition-colors"
+          >
+            <span className="flex items-center gap-1.5 text-[#1A73E8] font-semibold tabular-nums">
+              <Users className="w-4 h-4" strokeWidth={1.75} />
+              <span>{isSolo ? 'Solo' : `${travelers.length} Travelers`}</span>
+            </span>
+            <span className="h-4 w-px bg-[#E8EAED]" />
+            <span className="text-[#5F6368] tabular-nums">
+              {movingCount > 0 ? `${movingCount} moving` : 'Standby'}
+              {stoppedCount > 0 ? ` · ${stoppedCount} stopped` : ''}
+            </span>
+          </button>
         </div>
       )}
 

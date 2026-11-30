@@ -1,9 +1,12 @@
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { MapContainer, TileLayer, Polyline, Marker, Popup, useMap, useMapEvents } from 'react-leaflet';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { MapContainer, TileLayer, Polyline, Marker, Popup, Tooltip, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import { Fuel, BedDouble, Utensils, Plus } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
 import useTripStore, { selectTravelers } from '../../store/tripStore.js';
 import useAuthStore from '../../store/authStore.js';
+import MonogramAvatar, { getInitials, getAvatarPalette } from '../common/MonogramAvatar.jsx';
 
 // Fix Leaflet default marker icon path issue in bundlers
 delete L.Icon.Default.prototype._getIconUrl;
@@ -22,24 +25,24 @@ function createTravelerIcon(traveler) {
   const isArrived = traveler.status === 'ARRIVED';
   const isOffRoute = traveler.status === 'OFF_ROUTE';
 
-  let borderColor = '#1a73e8'; // Google Blue
-  if (isStopped) borderColor = '#d93025';
-  if (isSplit) borderColor = '#f9ab00';
-  if (isArrived) borderColor = '#7627bb';
-  if (isOffRoute) borderColor = '#ea4335'; // Distinct Red for off-route
+  let borderColor = '#1A73E8';
+  if (isStopped) borderColor = '#D93025';
+  if (isSplit) borderColor = '#E37400';
+  if (isArrived) borderColor = '#188038';
+  if (isOffRoute) borderColor = '#D93025';
 
-  const nameInitial = traveler.name?.charAt(0).toUpperCase() || '?';
+  const initials = getInitials(traveler.name);
+  const palette = getAvatarPalette(traveler.name);
 
   return L.divIcon({
     className: 'leaflet-traveler-marker',
     html: `
-      <div style="position:relative;width:32px;height:32px;transform:translate(-50%,-50%);">
-        <div style="position:absolute;inset:-4px;background:${borderColor}33;border-radius:50%;z-index:0;"></div>
-        <div style="position:absolute;inset:0;background:white;border:2px ${isOffRoute ? 'dashed' : 'solid'} ${borderColor};border-radius:50%;box-shadow:0 1px 3px rgba(60,64,67,0.3);display:flex;align-items:center;justify-content:center;font-weight:bold;font-size:14px;color:#202124;z-index:1;">
-          ${nameInitial}
+      <div style="position:relative;width:34px;height:34px;transform:translate(-50%,-50%);">
+        <div style="position:absolute;inset:-3px;background:${borderColor}26;border-radius:50%;z-index:0;"></div>
+        <div style="position:absolute;inset:0;background:${palette.bg};border:2.5px ${isOffRoute ? 'dashed' : 'solid'} ${borderColor};border-radius:50%;box-shadow:0 1px 3px rgba(60,64,67,0.35);display:flex;align-items:center;justify-content:center;font-family:'Plus Jakarta Sans',sans-serif;font-weight:600;font-size:12px;color:${palette.text};z-index:1;">
+          ${initials}
         </div>
-        ${isLeader ? `<div style="position:absolute;top:-6px;right:-6px;background:#fef7e0;border:1px solid #f9ab00;border-radius:50%;font-size:10px;padding:2px;z-index:2;box-shadow:0 1px 2px rgba(60,64,67,0.15);">👑</div>` : ''}
-        ${isOffRoute ? `<div style="position:absolute;bottom:-6px;right:-6px;background:#fce8e6;border:1px solid #c5221f;border-radius:50%;font-size:10px;padding:2px;z-index:2;box-shadow:0 1px 2px rgba(60,64,67,0.15);">⚠️</div>` : ''}
+        ${isLeader ? `<div style="position:absolute;top:-3px;right:-3px;width:11px;height:11px;background:#1A73E8;border:2px solid #FFFFFF;border-radius:50%;z-index:2;"></div>` : ''}
       </div>
     `,
     iconSize: [0, 0],
@@ -77,15 +80,31 @@ function createDestinationIcon() {
   });
 }
 
-function createPOIIcon(type) {
-  const isFuel = type === 'FUEL' || type === 'petrol';
-  const emoji = isFuel ? '⛽' : '🏨';
+function normalizePoiCategory(poi) {
+  const raw = String(poi?.category || poi?.type || '').toLowerCase();
+  if (raw === 'fuel' || raw === 'petrol') return 'fuel';
+  if (raw === 'hotel') return 'hotel';
+  if (raw === 'food') return 'food';
+  return 'food';
+}
+
+function createPOIIcon(category) {
+  const cat = normalizePoiCategory({ category });
+  let bg = '#188038';
+  let svgPath = `<path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/>`;
+  if (cat === 'fuel') {
+    bg = '#E37400';
+    svgPath = `<line x1="3" x2="15" y1="22" y2="22"/><line x1="4" x2="14" y1="9" y2="9"/><path d="M14 22V4a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v18"/><path d="M14 13h2a2 2 0 0 1 2 2v2a2 2 0 0 0 2 2a2 2 0 0 0 2-2V9.83a2 2 0 0 0-.59-1.42L18 5"/>`;
+  } else if (cat === 'hotel') {
+    bg = '#1A73E8';
+    svgPath = `<path d="M2 4v16"/><path d="M2 8h18a2 2 0 0 1 2 2v10"/><path d="M2 17h20"/><path d="M6 8v9"/>`;
+  }
 
   return L.divIcon({
     className: 'leaflet-poi-marker',
     html: `
-      <div style="display:flex;align-items:center;justify-content:center;width:24px;height:24px;background:#fff;border-radius:50%;font-size:12px;box-shadow:0 1px 3px rgba(60,64,67,0.3);transform:translate(-50%,-50%);">
-        ${emoji}
+      <div style="display:flex;align-items:center;justify-content:center;width:28px;height:28px;background:${bg};color:#FFFFFF;border:2px solid #FFFFFF;border-radius:50%;box-shadow:0 1px 4px rgba(60,64,67,0.38);transform:translate(-50%,-50%);">
+        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${svgPath}</svg>
       </div>
     `,
     iconSize: [0, 0],
@@ -96,49 +115,92 @@ function createPOIIcon(type) {
 
 // ─── Map Camera Controller ────────────────────────────────────
 
-function MapCameraController({ mapFocus, trip, travelers, stops }) {
+function MapCameraController({ mapFocus, trip, travelers, stops, onManualDrag, bottomSheetHeight, isDrawerOpen, setMapInstance }) {
   const map = useMap();
-  const [isUserInteracting, setIsUserInteracting] = useState(false);
-  const interactionTimeoutRef = useRef(null);
+  const isZoomingRef = useRef(false);
+  const isDraggingRef = useRef(false);
+  const lastZoomEndAtRef = useRef(0);
   const lastProcessedTimestamp = useRef(null);
-  const hasMountedFit = useRef(false);
+  const hasMountedFitForTripRef = useRef(null);
+
+  useEffect(() => {
+    if (setMapInstance) setMapInstance(map);
+    return () => {
+      if (setMapInstance) setMapInstance(null);
+    };
+  }, [map, setMapInstance]);
+
+  // Debounced map.invalidateSize() on resize, orientation, and drawer/sheet snaps
+  useEffect(() => {
+    let timer = null;
+    const scheduleInvalidate = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        map.invalidateSize({ animate: false });
+      }, 120);
+    };
+
+    scheduleInvalidate();
+    window.addEventListener('resize', scheduleInvalidate);
+    window.addEventListener('orientationchange', scheduleInvalidate);
+    return () => {
+      if (timer) clearTimeout(timer);
+      window.removeEventListener('resize', scheduleInvalidate);
+      window.removeEventListener('orientationchange', scheduleInvalidate);
+    };
+  }, [map, bottomSheetHeight, isDrawerOpen]);
 
   // Track manual user zoom/pan to avoid fighting live updates
   useMapEvents({
     dragstart: () => {
-      setIsUserInteracting(true);
-      if (interactionTimeoutRef.current) clearTimeout(interactionTimeoutRef.current);
+      isDraggingRef.current = true;
+      if (onManualDrag) onManualDrag();
     },
     zoomstart: () => {
-      setIsUserInteracting(true);
-      if (interactionTimeoutRef.current) clearTimeout(interactionTimeoutRef.current);
+      isZoomingRef.current = true;
     },
     dragend: () => {
-      interactionTimeoutRef.current = setTimeout(() => setIsUserInteracting(false), 4000);
+      isDraggingRef.current = false;
     },
     zoomend: () => {
-      interactionTimeoutRef.current = setTimeout(() => setIsUserInteracting(false), 4000);
+      isZoomingRef.current = false;
+      lastZoomEndAtRef.current = Date.now();
     }
   });
 
   useEffect(() => {
-    // Prevent recenter unless a new explicit action is triggered via mapFocus.timestamp,
-    // or if we have never fitted bounds on initial mount.
+    const tripId = trip?.id || null;
     let shouldUpdateCamera = false;
     const currentTimestamp = mapFocus?.timestamp || null;
 
     if (currentTimestamp && currentTimestamp !== lastProcessedTimestamp.current) {
       shouldUpdateCamera = true;
       lastProcessedTimestamp.current = currentTimestamp;
-    } else if (!hasMountedFit.current && (travelers.length > 0 || trip)) {
-      // Allow initial fit on mount once we have some data
+    } else if (tripId && hasMountedFitForTripRef.current !== tripId && (travelers.length > 0 || trip)) {
       shouldUpdateCamera = true;
     }
 
     if (!shouldUpdateCamera) return;
 
-    if (isUserInteracting && hasMountedFit.current) {
-      // User is manually controlling map, do not interrupt
+    // Never fight user during active zoom/drag or within 900ms of zoomend
+    const withinZoomCooldown = Date.now() - lastZoomEndAtRef.current < 900;
+    if (isZoomingRef.current || isDraggingRef.current) {
+      return;
+    }
+    if (withinZoomCooldown && !mapFocus?.force) {
+      return;
+    }
+
+    if (mapFocus && typeof mapFocus.zoomDelta === 'number') {
+      if (mapFocus.zoomDelta > 0) map.zoomIn(Math.abs(mapFocus.zoomDelta), { animate: true });
+      else if (mapFocus.zoomDelta < 0) map.zoomOut(Math.abs(mapFocus.zoomDelta), { animate: true });
+      hasMountedFitForTripRef.current = tripId;
+      return;
+    }
+
+    if (mapFocus?.follow && mapFocus.lat && mapFocus.lng) {
+      map.panTo([Number(mapFocus.lat), Number(mapFocus.lng)], { animate: true, duration: 0.35 });
+      hasMountedFitForTripRef.current = tripId;
       return;
     }
 
@@ -158,22 +220,122 @@ function MapCameraController({ mapFocus, trip, travelers, stops }) {
           points.push([Number(st.latitude), Number(st.longitude)]);
         }
       });
-      
+
       if (points.length > 0) {
-        console.log(`[MapCameraController] executing fitBounds (timestamp: ${currentTimestamp})`);
-        map.fitBounds(points, { padding: [50, 50], maxZoom: 14, animate: true, duration: 0.8 });
-        hasMountedFit.current = true;
+        map.fitBounds(points, { padding: [50, 50], maxZoom: 14, animate: true, duration: 0.6 });
+        hasMountedFitForTripRef.current = tripId;
       }
     } else if (mapFocus && mapFocus.lat && mapFocus.lng) {
-      console.log(`[MapCameraController] executing flyTo (timestamp: ${currentTimestamp})`);
-      map.flyTo([Number(mapFocus.lat), Number(mapFocus.lng)], mapFocus.zoom || 14, { duration: 0.8 });
-      hasMountedFit.current = true;
+      map.flyTo([Number(mapFocus.lat), Number(mapFocus.lng)], mapFocus.zoom || 14, { duration: 0.6 });
+      hasMountedFitForTripRef.current = tripId;
     }
-  }, [mapFocus, trip, travelers, stops, map, isUserInteracting]);
+  }, [mapFocus, trip, travelers, stops, map]);
 
   return null;
 }
 
+
+// ─── Imperative Gliding Traveler Markers (60fps RAF) ─────────
+
+function TravelerMarkersLayer({ visible, travelers, selectedMemberId, focusMember, setSelectedMemberId }) {
+  const map = useMap();
+  const markerMapRef = useRef(new Map()); // userId -> { marker, signature, rafId }
+
+  useEffect(() => {
+    const markerMap = markerMapRef.current;
+
+    if (!visible) {
+      for (const entry of markerMap.values()) {
+        if (entry.rafId) cancelAnimationFrame(entry.rafId);
+        entry.marker.remove();
+      }
+      markerMap.clear();
+      return;
+    }
+
+    const activeIds = new Set();
+
+    travelers.forEach((t) => {
+      if (!t.latitude || !t.longitude || t.isSharingOff || t.status === 'OFFLINE') return;
+      const targetLat = Number(t.latitude);
+      const targetLng = Number(t.longitude);
+      if (!Number.isFinite(targetLat) || !Number.isFinite(targetLng)) return;
+
+      activeIds.add(t.id);
+      const signature = `${t.name}|${t.status}|${t.isLeader}`;
+      let entry = markerMap.get(t.id);
+
+      if (!entry) {
+        const marker = L.marker([targetLat, targetLng], {
+          icon: createTravelerIcon(t)
+        }).addTo(map);
+
+        marker.on('click', () => {
+          const curSelected = useTripStore.getState().selectedMemberId;
+          if (curSelected === t.id) {
+            setSelectedMemberId(null);
+          } else {
+            focusMember(t.id);
+          }
+        });
+
+        entry = { marker, signature, rafId: null };
+        markerMap.set(t.id, entry);
+      } else {
+        if (entry.signature !== signature) {
+          entry.marker.setIcon(createTravelerIcon(t));
+          entry.signature = signature;
+        }
+
+        const startLatLng = entry.marker.getLatLng();
+        const dLat = targetLat - startLatLng.lat;
+        const dLng = targetLng - startLatLng.lng;
+        if (Math.abs(dLat) > 1e-6 || Math.abs(dLng) > 1e-6) {
+          if (entry.rafId) cancelAnimationFrame(entry.rafId);
+          const duration = 400;
+          const startTime = performance.now();
+          const startLat = startLatLng.lat;
+          const startLng = startLatLng.lng;
+
+          const animate = (now) => {
+            const elapsed = now - startTime;
+            const progress = Math.min(1, elapsed / duration);
+            const eased = 1 - Math.pow(1 - progress, 2); // ease-out quad
+            entry.marker.setLatLng([startLat + dLat * eased, startLng + dLng * eased]);
+            if (progress < 1) {
+              entry.rafId = requestAnimationFrame(animate);
+            } else {
+              entry.rafId = null;
+            }
+          };
+          entry.rafId = requestAnimationFrame(animate);
+        }
+      }
+    });
+
+    // Remove markers for travelers no longer visible
+    for (const [id, entry] of markerMap.entries()) {
+      if (!activeIds.has(id)) {
+        if (entry.rafId) cancelAnimationFrame(entry.rafId);
+        entry.marker.remove();
+        markerMap.delete(id);
+      }
+    }
+  }, [map, visible, travelers, selectedMemberId, focusMember, setSelectedMemberId]);
+
+  useEffect(() => {
+    const markerMap = markerMapRef.current;
+    return () => {
+      for (const entry of markerMap.values()) {
+        if (entry.rafId) cancelAnimationFrame(entry.rafId);
+        entry.marker.remove();
+      }
+      markerMap.clear();
+    };
+  }, []);
+
+  return null;
+}
 
 // ─── Route Fetcher (OSRM — free, follows real roads) ─────────
 
@@ -219,6 +381,8 @@ export function GoogleMapContainer(props = {}) {
     trip,
     members,
     liveLocations,
+    onlineUserIds,
+    connectionStatus,
     stops,
     pois: storePOIs,
     selectedPOI,
@@ -226,16 +390,61 @@ export function GoogleMapContainer(props = {}) {
     groupCenter,
     selectedMemberId,
     setSelectedMemberId,
+    followingMemberId,
+    setFollowingMemberId,
+    focusMember,
     setSelectedStop,
+    addPlannedStopFromPOI,
     mapFocus,
-    layerVisibility
-  } = useTripStore();
+    setMapInstance,
+    layerVisibility,
+    toggleLayer,
+    bottomSheetHeight,
+    isDrawerOpen
+  } = useTripStore(
+    useShallow((s) => ({
+      trip: s.trip,
+      members: s.members,
+      liveLocations: s.liveLocations,
+      onlineUserIds: s.onlineUserIds,
+      connectionStatus: s.connectionStatus,
+      stops: s.stops,
+      pois: s.pois,
+      selectedPOI: s.selectedPOI,
+      setSelectedPOI: s.setSelectedPOI,
+      groupCenter: s.groupCenter,
+      selectedMemberId: s.selectedMemberId,
+      setSelectedMemberId: s.setSelectedMemberId,
+      followingMemberId: s.followingMemberId,
+      setFollowingMemberId: s.setFollowingMemberId,
+      focusMember: s.focusMember,
+      setSelectedStop: s.setSelectedStop,
+      addPlannedStopFromPOI: s.addPlannedStopFromPOI,
+      mapFocus: s.mapFocus,
+      setMapInstance: s.setMapInstance,
+      layerVisibility: s.layerVisibility,
+      toggleLayer: s.toggleLayer,
+      bottomSheetHeight: s.bottomSheetHeight,
+      isDrawerOpen: s.isDrawerOpen
+    }))
+  );
 
   const rawPois = props?.pois !== undefined ? props.pois : storePOIs;
   const pois = Array.isArray(rawPois) ? rawPois : [];
 
-  const { user: currentUser } = useAuthStore();
-  const travelers = selectTravelers(members, liveLocations, currentUser?.id);
+  const currentUserId = useAuthStore((s) => s.user?.id);
+  const travelers = useMemo(
+    () =>
+      selectTravelers(
+        members,
+        liveLocations,
+        currentUserId,
+        trip?.destination,
+        onlineUserIds,
+        connectionStatus === 'connected'
+      ),
+    [members, liveLocations, currentUserId, trip?.destination, onlineUserIds, connectionStatus]
+  );
 
   // Route endpoints
   const origin = trip?.origin_lat ? { lat: trip.origin_lat, lng: trip.origin_lng } : null;
@@ -254,12 +463,36 @@ export function GoogleMapContainer(props = {}) {
     return [30.0, 77.0]; // Midpoint Delhi-Manali
   }, [groupCenter?.latitude, groupCenter?.longitude, trip?.origin_lat, trip?.origin_lng]);
 
-  // Fuel and hotel POIs
-  const fuelPOIs = pois.filter(p => p.type === 'FUEL' || p.type === 'petrol');
-  const hotelPOIs = pois.filter(p => p.type === 'HOTEL' || p.type === 'hotel');
+  // Categorized POIs (Fuel, Hotels, Food)
+  const fuelPOIs = pois.filter(p => normalizePoiCategory(p) === 'fuel');
+  const hotelPOIs = pois.filter(p => normalizePoiCategory(p) === 'hotel');
+  const foodPOIs = pois.filter(p => normalizePoiCategory(p) === 'food');
 
   return (
     <div className="relative w-full h-full">
+      {/* Quick POI Filter Chips below TopTripBar */}
+      <div className="absolute top-[68px] left-3 sm:left-4 z-20 flex items-center gap-1.5 pointer-events-auto">
+        {[
+          { key: 'fuel', label: 'Fuel', Icon: Fuel, activeColor: 'bg-[#FEF7E0] text-[#E37400] border-[#FEEFC3]' },
+          { key: 'hotel', label: 'Hotels', Icon: BedDouble, activeColor: 'bg-[#E8F0FE] text-[#1A73E8] border-[#D2E3FC]' },
+          { key: 'food', label: 'Food', Icon: Utensils, activeColor: 'bg-[#E6F4EA] text-[#188038] border-[#CEEAD6]' }
+        ].map(({ key, label, Icon, activeColor }) => {
+          const active = layerVisibility?.[key] !== false;
+          return (
+            <button
+              key={key}
+              type="button"
+              onClick={() => toggleLayer(key)}
+              className={`flex items-center gap-1.5 h-8 px-3 rounded-full text-xs font-medium shadow-gmap-sm border transition-colors touch-manipulation ${
+                active ? activeColor : 'bg-white text-[#5F6368] border-[#E8EAED] hover:bg-[#F8F9FA]'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" strokeWidth={1.75} />
+              <span>{label}</span>
+            </button>
+          );
+        })}
+      </div>
       <MapContainer
         center={center}
         zoom={7}
@@ -268,9 +501,12 @@ export function GoogleMapContainer(props = {}) {
         attributionControl={false}
         zoomSnap={0.25}
         zoomDelta={0.5}
-        wheelPxPerZoomLevel={100}
+        wheelPxPerZoomLevel={120}
+        wheelDebounceTime={60}
         zoomAnimation={true}
         markerZoomAnimation={true}
+        inertia={true}
+        inertiaDeceleration={3000}
       >
         {/* Real Google Maps aesthetic tiles via OSM + CSS Filter */}
         <TileLayer
@@ -285,6 +521,10 @@ export function GoogleMapContainer(props = {}) {
           trip={trip}
           travelers={travelers}
           stops={stops}
+          onManualDrag={() => setFollowingMemberId(null)}
+          bottomSheetHeight={bottomSheetHeight}
+          isDrawerOpen={isDrawerOpen}
+          setMapInstance={setMapInstance}
         />
 
         {/* ─── ROUTE LAYER ─── */}
@@ -371,58 +611,14 @@ export function GoogleMapContainer(props = {}) {
           </Marker>
         )}
 
-        {/* ─── TRAVELER MARKERS ─── */}
-        {layerVisibility?.members && travelers.map(t => {
-          if (!t.latitude || !t.longitude || t.isSharingOff || t.status === 'OFFLINE') return null;
-          const isStopped = t.status === 'STOPPED' || t.status === 'POSSIBLE_STOP';
-          const isSplit = t.status === 'SPLIT' || t.status === 'FALLING_BEHIND';
-          const isArrived = t.status === 'ARRIVED';
-
-          return (
-            <Marker
-              key={t.id}
-              position={[Number(t.latitude), Number(t.longitude)]}
-              icon={createTravelerIcon(t)}
-              eventHandlers={{
-                click: () => setSelectedMemberId(selectedMemberId === t.id ? null : t.id),
-              }}
-            >
-              <Popup>
-                <div style={{ fontFamily: 'system-ui', fontSize: '12px', minWidth: '160px' }}>
-                  <div style={{ fontWeight: 700, fontSize: '13px', marginBottom: '4px' }}>
-                    {t.isLeader ? '👑 ' : ''}{t.name}{t.isMe ? ' (You)' : ''}
-                  </div>
-                  <div style={{ color: '#5f6368', marginBottom: '2px' }}>
-                    📍 {t.locationName || 'En route'}
-                  </div>
-                  <div style={{ marginBottom: '2px' }}>
-                    <strong>Status:</strong>{' '}
-                    {isArrived ? '✓ Arrived' : isStopped ? '🛑 Stopped' : t.status === 'OFF_ROUTE' ? '⚠️ Off Route' : isSplit ? '⚠ Behind' : '🟢 Moving'}
-                  </div>
-                  <div style={{ marginBottom: '2px' }}>
-                    <strong>Speed:</strong> {isArrived || isStopped ? '0' : Math.round(t.speed || 0)} km/h
-                  </div>
-                  <div style={{ marginBottom: '2px' }}>
-                    <strong>Position:</strong> {t.relativePositionText || 'With group'}
-                  </div>
-                  {t.eta && <div><strong>ETA:</strong> {t.eta}</div>}
-                  {isStopped && t.stoppedLocationName && (
-                    <div style={{ marginTop: '4px', padding: '4px 6px', background: '#fce8e6', borderRadius: '8px', color: '#c5221f', fontSize: '11px' }}>
-                      🛑 {t.stoppedLocationName}
-                      {t.stopDurationText ? ` · ${t.stopDurationText}` : ''}
-                      {t.isLongStop ? ' ⚠ 10+ min' : ''}
-                    </div>
-                  )}
-                  {isStopped && t.nearbyPetrol && (
-                    <div style={{ marginTop: '2px', fontSize: '11px', color: '#202124' }}>
-                      ⛽ Near: {t.nearbyPetrol.name}
-                    </div>
-                  )}
-                </div>
-              </Popup>
-            </Marker>
-          );
-        })}
+        {/* ─── TRAVELER MARKERS (Imperative 60fps gliding) ─── */}
+        <TravelerMarkersLayer
+          visible={Boolean(layerVisibility?.members)}
+          travelers={travelers}
+          selectedMemberId={selectedMemberId}
+          focusMember={focusMember}
+          setSelectedMemberId={setSelectedMemberId}
+        />
 
         {/* ─── SPLIT CONNECTOR LINES ─── */}
         {layerVisibility?.members && travelers.map(t => {
@@ -464,36 +660,38 @@ export function GoogleMapContainer(props = {}) {
         ))}
 
         {/* ─── FUEL POI MARKERS ─── */}
-        {layerVisibility?.petrol && fuelPOIs.map(poi => (
+        {layerVisibility?.fuel !== false && fuelPOIs.map(poi => (
           <Marker
             key={poi.id}
-            position={[Number(poi.latitude), Number(poi.longitude)]}
-            icon={createPOIIcon('FUEL')}
+            position={[Number(poi.latitude ?? poi.lat), Number(poi.longitude ?? poi.lng)]}
+            icon={createPOIIcon('fuel')}
             eventHandlers={{ click: () => setSelectedPOI(poi) }}
           >
-            <Popup>
-              <div style={{ fontFamily: 'system-ui', fontSize: '12px' }}>
-                <strong>⛽ {poi.name}</strong><br/>
-                <span style={{ color: '#5f6368' }}>{poi.address || 'Along route'}</span>
-              </div>
-            </Popup>
+            <Tooltip direction="top" offset={[0, -14]}>{poi.name}</Tooltip>
           </Marker>
         ))}
 
         {/* ─── HOTEL POI MARKERS ─── */}
-        {layerVisibility?.hotels && hotelPOIs.map(poi => (
+        {layerVisibility?.hotel !== false && hotelPOIs.map(poi => (
           <Marker
             key={poi.id}
-            position={[Number(poi.latitude), Number(poi.longitude)]}
-            icon={createPOIIcon('HOTEL')}
+            position={[Number(poi.latitude ?? poi.lat), Number(poi.longitude ?? poi.lng)]}
+            icon={createPOIIcon('hotel')}
             eventHandlers={{ click: () => setSelectedPOI(poi) }}
           >
-            <Popup>
-              <div style={{ fontFamily: 'system-ui', fontSize: '12px' }}>
-                <strong>🏨 {poi.name}</strong><br/>
-                <span style={{ color: '#5f6368' }}>{poi.address || 'Along route'}</span>
-              </div>
-            </Popup>
+            <Tooltip direction="top" offset={[0, -14]}>{poi.name}</Tooltip>
+          </Marker>
+        ))}
+
+        {/* ─── FOOD POI MARKERS ─── */}
+        {layerVisibility?.food !== false && foodPOIs.map(poi => (
+          <Marker
+            key={poi.id}
+            position={[Number(poi.latitude ?? poi.lat), Number(poi.longitude ?? poi.lng)]}
+            icon={createPOIIcon('food')}
+            eventHandlers={{ click: () => setSelectedPOI(poi) }}
+          >
+            <Tooltip direction="top" offset={[0, -14]}>{poi.name}</Tooltip>
           </Marker>
         ))}
       </MapContainer>
@@ -506,101 +704,128 @@ export function GoogleMapContainer(props = {}) {
         const isSplit = sel.status === 'SPLIT' || sel.status === 'FALLING_BEHIND';
         const isArrived = sel.status === 'ARRIVED';
 
+        const contextLine = isArrived
+          ? `Arrived${sel.arrivedAtTimeText ? ` at ${sel.arrivedAtTimeText}` : ''}`
+          : isStopped
+          ? `Stopped${sel.stopDurationText ? ` · ${sel.stopDurationText}` : ''}${sel.stoppedLocationName ? ` · ${sel.stoppedLocationName}` : ''}`
+          : sel.status === 'OFF_ROUTE'
+          ? 'Off assigned route'
+          : `${sel.isLeader ? 'Leader' : (sel.relativePositionText || 'With group')} · ${Math.round(sel.speed || 0)} km/h`;
+
         return (
-          <div className="absolute bottom-22 sm:bottom-6 left-3 sm:left-4 z-[1000] max-w-[calc(100vw-24px)] sm:max-w-xs w-full bg-white/95 backdrop-blur-md border border-[#dadce0] p-3 rounded-2xl shadow-xl space-y-2 pointer-events-auto text-xs">
+          <div className="absolute bottom-[calc(var(--sheet-h,56px)+12px)] md:bottom-6 left-3 sm:left-4 z-[1000] max-w-[calc(100vw-24px)] sm:max-w-xs w-full bg-white border border-[#E8EAED] p-3.5 rounded-2xl shadow-gmap space-y-2.5 pointer-events-auto text-xs">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className={`w-9 h-9 rounded-full flex items-center justify-center text-white text-sm font-bold ${sel.isLeader ? 'bg-[#1a73e8]' : isStopped ? 'bg-[#d93025]' : isSplit ? 'bg-[#f9ab00]' : isArrived ? 'bg-[#7627bb]' : 'bg-[#1e8e3e]'}`}>
-                  {sel.name?.[0] || '?'}
-                </div>
+                <MonogramAvatar name={sel.name} size="md" />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    <h4 className="text-xs font-bold text-[#202124] truncate">{sel.name}</h4>
+                    <h4 className="font-display text-sm font-semibold text-[#202124] truncate">{sel.name}</h4>
                     {sel.isLeader && (
-                      <span className="text-[9px] font-extrabold px-1.5 rounded-full bg-[#fef7e0] text-[#b06000] border border-[#feefc3]">👑 LEADER</span>
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#E8F0FE] text-[#1A73E8]">Leader</span>
                     )}
                     {sel.isMe && (
-                      <span className="text-[8px] font-extrabold uppercase px-1.5 rounded-full bg-[#1a73e8] text-white">YOU</span>
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#F1F3F4] text-[#5F6368]">You</span>
+                    )}
+                    {followingMemberId === sel.id && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#E6F4EA] text-[#188038]">
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#188038] animate-pulse" />
+                        Following
+                      </span>
                     )}
                   </div>
-                  <p className="text-[11px] text-[#5f6368] truncate font-medium">{sel.locationName}</p>
+                  <p className="text-xs text-[#5F6368] truncate tabular-nums mt-0.5">{contextLine}</p>
                 </div>
               </div>
-              <button onClick={() => setSelectedMemberId(null)} className="p-1 text-[#5f6368] hover:text-[#202124] hover:bg-[#f1f3f4] rounded-full text-xs font-bold">✕</button>
+              <button
+                type="button"
+                onClick={() => setSelectedMemberId(null)}
+                className="p-1 text-[#5F6368] hover:text-[#202124] hover:bg-[#F1F3F4] rounded-full text-xs font-medium"
+                aria-label="Close"
+              >
+                ✕
+              </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-[#f1f3f4] text-xs">
-              <div className="bg-[#f8f9fa] p-1.5 rounded-xl border border-[#dadce0] text-center">
-                <span className="text-[9px] text-[#5f6368] block font-medium">Status</span>
-                <span className={`font-bold text-[11px] ${isArrived ? 'text-[#137333]' : sel.status === 'OFF_ROUTE' ? 'text-[#c5221f]' : isStopped ? 'text-[#d93025]' : isSplit ? 'text-[#b06000]' : 'text-[#137333]'}`}>
-                  {isArrived ? '✓ Arrived' : sel.status === 'OFF_ROUTE' ? 'Off Route' : isStopped ? 'Stopped' : isSplit ? 'Behind' : 'Moving'}
+            <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-[#E8EAED] text-xs">
+              <div className="bg-[#F8F9FA] p-2 rounded-xl text-center">
+                <span className="text-[10px] text-[#5F6368] block">Status</span>
+                <span className={`font-medium text-xs ${isArrived ? 'text-[#188038]' : sel.status === 'OFF_ROUTE' || isStopped ? 'text-[#D93025]' : isSplit ? 'text-[#E37400]' : 'text-[#188038]'}`}>
+                  {isArrived ? 'Arrived' : sel.status === 'OFF_ROUTE' ? 'Off route' : isStopped ? 'Stopped' : isSplit ? 'Behind' : 'Moving'}
                 </span>
               </div>
-              <div className="bg-[#f8f9fa] p-1.5 rounded-xl border border-[#dadce0] text-center">
-                <span className="text-[9px] text-[#5f6368] block font-medium">Speed</span>
-                <span className="font-mono font-bold text-[11px] text-[#202124]">{isArrived || isStopped ? '0' : Math.round(sel.speed || 0)} km/h</span>
+              <div className="bg-[#F8F9FA] p-2 rounded-xl text-center">
+                <span className="text-[10px] text-[#5F6368] block">Speed</span>
+                <span className="font-display font-semibold text-xs text-[#202124] tabular-nums">{isArrived || isStopped ? '0' : Math.round(sel.speed || 0)} km/h</span>
               </div>
-              <div className="bg-[#f8f9fa] p-1.5 rounded-xl border border-[#dadce0] text-center">
-                <span className="text-[9px] text-[#5f6368] block font-medium">Position</span>
-                <span className="font-bold text-[10px] text-[#202124] leading-tight block truncate" title={sel.relativePositionText}>
-                  {sel.relativePositionText || 'With group'}
+              <div className="bg-[#F8F9FA] p-2 rounded-xl text-center">
+                <span className="text-[10px] text-[#5F6368] block">ETA</span>
+                <span className="font-display font-semibold text-xs text-[#188038] tabular-nums truncate block">
+                  {isArrived ? 'Arrived' : (sel.eta || 'N/A')}
                 </span>
               </div>
             </div>
 
-            {isStopped && (
-              <div className="space-y-1">
-                <p className="text-[11px] text-[#c5221f] font-semibold bg-[#fce8e6] px-2.5 py-1 rounded-xl">
-                  🛑 Stopped for {sel.stopDurationText || '0 min'} {sel.isLongStop ? '⚠ (10+ min)' : ''}
-                </p>
+            {isStopped && (sel.nearbyPetrol || sel.nearbyHotel) && (
+              <div className="flex flex-wrap gap-1.5 pt-1 text-[11px] text-[#5F6368]">
                 {sel.nearbyPetrol && (
-                  <p className="text-[10px] text-[#202124] bg-[#f8f9fa] px-2 py-0.5 rounded-lg border border-[#dadce0]">
-                    ⛽ {sel.nearbyPetrol.name} ({sel.nearbyPetrol.distanceText})
-                  </p>
+                  <span className="bg-[#F8F9FA] px-2 py-0.5 rounded-md border border-[#E8EAED]">
+                    Fuel: {sel.nearbyPetrol.name} ({sel.nearbyPetrol.distanceText})
+                  </span>
                 )}
                 {sel.nearbyHotel && (
-                  <p className="text-[10px] text-[#202124] bg-[#f8f9fa] px-2 py-0.5 rounded-lg border border-[#dadce0]">
-                    🏨 {sel.nearbyHotel.name} ({sel.nearbyHotel.distanceText})
-                  </p>
+                  <span className="bg-[#F8F9FA] px-2 py-0.5 rounded-md border border-[#E8EAED]">
+                    Stay: {sel.nearbyHotel.name} ({sel.nearbyHotel.distanceText})
+                  </span>
                 )}
               </div>
-            )}
-            {isSplit && sel.status !== 'OFF_ROUTE' && (
-              <p className="text-[11px] text-[#b06000] font-semibold bg-[#fef7e0] px-2.5 py-1 rounded-xl">
-                {sel.distanceFromGroupKm ? `⚠ ${sel.distanceFromGroupKm} km behind convoy` : '⚠ Falling behind convoy'}
-              </p>
-            )}
-            {sel.status === 'OFF_ROUTE' && (
-              <p className="text-[11px] text-[#c5221f] font-semibold bg-[#fce8e6] px-2.5 py-1 rounded-xl">
-                ⚠️ Off assigned route
-              </p>
-            )}
-            {isArrived && (
-              <p className="text-[11px] text-[#137333] font-semibold bg-[#e6f4ea] px-2.5 py-1 rounded-xl">
-                ✓ Reached destination {sel.arrivedAtTimeText ? `at ${sel.arrivedAtTimeText}` : ''}
-              </p>
             )}
           </div>
         );
       })()}
 
       {/* ─── FLOATING SELECTED POI CARD ─── */}
-      {selectedPOI && (
-        <div className="absolute bottom-22 sm:bottom-6 left-3 sm:left-4 z-[1000] max-w-[calc(100vw-24px)] sm:max-w-xs w-full bg-white/95 backdrop-blur-md border border-[#dadce0] p-3 rounded-2xl shadow-xl space-y-2 pointer-events-auto text-xs">
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-2xl bg-[#e8f0fe] border border-[#d2e3fc] flex items-center justify-center text-base shrink-0">
-                {selectedPOI.type === 'FUEL' || selectedPOI.type === 'petrol' ? '⛽' : '🏨'}
+      {selectedPOI && (() => {
+        const cat = normalizePoiCategory(selectedPOI);
+        const badgeStyle = cat === 'fuel'
+          ? 'bg-[#FEF7E0] text-[#E37400]'
+          : cat === 'hotel'
+          ? 'bg-[#E8F0FE] text-[#1A73E8]'
+          : 'bg-[#E6F4EA] text-[#188038]';
+        const IconComp = cat === 'fuel' ? Fuel : cat === 'hotel' ? BedDouble : Utensils;
+        const catLabel = cat === 'fuel' ? 'Fuel Pump' : cat === 'hotel' ? 'Hotel & Stay' : 'Food & Dining';
+
+        return (
+          <div className="absolute bottom-[calc(var(--sheet-h,56px)+12px)] md:bottom-6 left-3 sm:left-4 z-[1000] max-w-[calc(100vw-24px)] sm:max-w-xs w-full bg-white border border-[#E8EAED] p-3.5 rounded-2xl shadow-gmap pointer-events-auto text-xs space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${badgeStyle}`}>
+                  <IconComp className="w-4 h-4" strokeWidth={1.75} />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="font-display text-sm font-semibold text-[#202124] truncate">{selectedPOI.name}</h4>
+                  <p className="text-[11px] text-[#5F6368] truncate tabular-nums">
+                    {catLabel}
+                    {selectedPOI.distanceFromStartKm ? ` · ${selectedPOI.distanceFromStartKm} km from start` : ''}
+                  </p>
+                </div>
               </div>
-              <div className="min-w-0">
-                <h4 className="text-xs font-bold text-[#202124] truncate">{selectedPOI.name}</h4>
-                <p className="text-[11px] text-[#5f6368] truncate font-medium">{selectedPOI.address || 'Along route corridor'}</p>
-              </div>
+              <button type="button" onClick={() => setSelectedPOI(null)} className="p-1 text-[#5F6368] hover:text-[#202124] hover:bg-[#F1F3F4] rounded-full text-xs">✕</button>
             </div>
-            <button onClick={() => setSelectedPOI(null)} className="p-1 text-[#5f6368] hover:text-[#202124] hover:bg-[#f1f3f4] rounded-full text-xs font-bold">✕</button>
+
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E8EAED]">
+              <span className="text-[11px] text-[#5F6368] truncate">{selectedPOI.address || 'Along route'}</span>
+              <button
+                type="button"
+                onClick={() => addPlannedStopFromPOI(selectedPOI)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#1A73E8] hover:bg-[#1557D0] text-white text-xs font-medium shrink-0 transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+                <span>Add as Stop</span>
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

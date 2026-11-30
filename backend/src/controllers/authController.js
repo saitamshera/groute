@@ -3,19 +3,32 @@ import { z } from 'zod';
 import db from '../models/db.js';
 import { generateToken } from '../middleware/auth.js';
 
+const safeImageUrl = z
+  .string()
+  .max(500)
+  .refine((val) => !val || /^https?:\/\//i.test(val), { message: 'Profile image must be an http/https URL' })
+  .optional();
+
 export const registerSchema = z.object({
   body: z.object({
-    name: z.string().min(2, 'Name must be at least 2 characters'),
-    email: z.string().email('Invalid email address'),
-    password: z.string().min(6, 'Password must be at least 6 characters'),
-    profile_image: z.string().optional()
+    name: z.string().trim().min(2, 'Name must be at least 2 characters').max(80),
+    email: z.string().email('Invalid email address').max(120),
+    password: z.string().min(6, 'Password must be at least 6 characters').max(128),
+    profile_image: safeImageUrl
   })
 });
 
 export const loginSchema = z.object({
   body: z.object({
-    email: z.string().email('Invalid email address'),
-    password: z.string().min(1, 'Password is required')
+    email: z.string().email('Invalid email address').max(120),
+    password: z.string().min(1, 'Password is required').max(128)
+  })
+});
+
+export const updateProfileSchema = z.object({
+  body: z.object({
+    name: z.string().trim().min(2, 'Name must be at least 2 characters').max(80).optional(),
+    profile_image: safeImageUrl
   })
 });
 

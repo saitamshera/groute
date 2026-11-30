@@ -1,4 +1,12 @@
-import { haversineDistanceKm, haversineDistanceMeters, calculateCentroid, distanceToPolylineMeters } from '../utils/geo.js';
+import {
+  haversineDistanceKm,
+  haversineDistanceMeters,
+  calculateCentroid,
+  distanceToPolylineMeters,
+  parsePolyline,
+  remainingDistanceAlongPolylineKm,
+  progressAlongPolyline
+} from '../utils/geo.js';
 import mapService from './mapService.js';
 import redisStore from './redisStore.js';
 import db from '../models/db.js';
@@ -58,11 +66,13 @@ export const eventEngine = {
     const rejoinDetectionTimeMs = parseInt(process.env.REJOIN_DETECTION_TIME_MS || '20000', 10);
     const arrivalRadiusKm = parseFloat(process.env.ARRIVAL_RADIUS_KM || '0.5'); // 500 meters
 
-    // 2. Accuracy sanity check
+    // 2. Accuracy & speed sanity checks
+    const receivedAt = Date.now();
     const isLowAccuracy = accuracy > 100;
+    const isSpeedStationary = speed < 3.0;
 
     // Maintain a rolling history buffer of recent GPS coordinates (last 10 updates)
-    const currentPoint = { latitude, longitude, speed, heading, accuracy, timestamp };
+    const currentPoint = { latitude, longitude, speed, heading, accuracy, timestamp, receivedAt };
     buffer.lastLocations.push(currentPoint);
     if (buffer.lastLocations.length > 10) {
       buffer.lastLocations.shift();
@@ -158,7 +168,6 @@ export const eventEngine = {
 
     // 4. STOP DETECTION & 10-MINUTE STATIONARY STOP ENGINE
     // Speed threshold < 3.0 km/h and spatial drift < 50 meters
-    const isSpeedStationary = speed < 3.0;
     
     // Calculate maximum displacement across recent stationary points
     let maxDisplacementMeters = 0;
@@ -308,42 +317,46 @@ export const eventEngine = {
 
     // 4.5 OFF-ROUTE DEVIATION DETECTION
     const tripMember = db.tables.get('trip_members').find(tm => tm.trip_id === tripId && tm.user_id === userId);
-    let routePolylineStr = tripMember?.assigned_route_polyline || trip.route_polyline;
-    
-    if (routePolylineStr && buffer.currentStatus !== 'ARRIVED' && !isLowAccuracy) {
-      try {
-        const polylineArray = JSON.parse(routePolylineStr);
-        if (Array.isArray(polylineArray) && polylineArray.length > 1) {
-          const distToRouteMeters = distanceToPolylineMeters(latitude, longitude, polylineArray);
-          
-          if (distToRouteMeters > 500) {
-            if (!buffer.isOffRoute) {
-              buffer.isOffRoute = true;
-              buffer.currentStatus = 'OFF_ROUTE';
-              // Could also emit an event here if needed
-            } else if (buffer.currentStatus !== 'STOPPED' && buffer.currentStatus !== 'POSSIBLE_STOP') {
-              buffer.currentStatus = 'OFF_ROUTE';
-            }
-          } else if (distToRouteMeters < 300 && buffer.isOffRoute) {
-            buffer.isOffRoute = false;
-            if (buffer.currentStatus === 'OFF_ROUTE') {
-              buffer.currentStatus = isSpeedStationary ? 'STOPPED' : 'MOVING';
-            }
-          }
+    const routePolylineStr = tripMember?.assigned_route_polyline || trip.route_polyline;
+    const routePolylineCoords = parsePolyline(routePolylineStr);
+
+    if (routePolylineCoords && buffer.currentStatus !== 'ARRIVED' && !isLowAccuracy) {
+      const distToRouteMeters = distanceToPolylineMeters(latitude, longitude, routePolylineCoords);
+
+      if (distToRouteMeters > 500) {
+        if (!buffer.isOffRoute) {
+          buffer.isOffRoute = true;
+          buffer.currentStatus = 'OFF_ROUTE';
+        } else if (buffer.currentStatus !== 'STOPPED' && buffer.currentStatus !== 'POSSIBLE_STOP') {
+          buffer.currentStatus = 'OFF_ROUTE';
         }
-      } catch (err) {
-        console.warn(`[EventEngine] Failed to parse route polyline for deviation check: ${err.message}`);
+      } else if (distToRouteMeters < 300 && buffer.isOffRoute) {
+        buffer.isOffRoute = false;
+        if (buffer.currentStatus === 'OFF_ROUTE') {
+          buffer.currentStatus = isSpeedStationary ? 'STOPPED' : 'MOVING';
+        }
       }
     }
 
     // 5. Update Current Member's Redis State
+    const speedHistory = buffer.lastLocations.map(p => p.speed);
     const individualEta = mapService.calculateIndividualEta(
       latitude,
       longitude,
       trip.destination_lat,
       trip.destination_lng,
-      speed
+      {
+        currentSpeedKmh: speed,
+        speedHistory,
+        routePolyline: routePolylineCoords,
+        tripDistance: trip.distance,
+        tripDuration: trip.estimated_duration
+      }
     );
+
+    const remainingDistKm = routePolylineCoords
+      ? (remainingDistanceAlongPolylineKm(latitude, longitude, routePolylineCoords) ?? distToDestinationKm)
+      : distToDestinationKm;
 
     // Stop duration calculation in seconds & minutes
     let stopDurationSeconds = 0;
@@ -352,14 +365,19 @@ export const eventEngine = {
     }
 
     // Total route distance for progress computation
-    const hasTripCoordinates = [trip.origin_lat, trip.origin_lng, trip.destination_lat, trip.destination_lng]
-      .every(Number.isFinite);
-    const totalTripKm = hasTripCoordinates
-      ? haversineDistanceKm(trip.origin_lat, trip.origin_lng, trip.destination_lat, trip.destination_lng)
-      : 0;
-    const progressPct = totalTripKm > 0
-      ? Math.max(0, Math.min(100, Math.round(((totalTripKm - distToDestinationKm) / totalTripKm) * 100)))
-      : 0;
+    let progressPct = 0;
+    if (routePolylineCoords) {
+      progressPct = progressAlongPolyline(latitude, longitude, routePolylineCoords);
+    } else {
+      const hasTripCoordinates = [trip.origin_lat, trip.origin_lng, trip.destination_lat, trip.destination_lng]
+        .every(Number.isFinite);
+      const totalTripKm = hasTripCoordinates
+        ? haversineDistanceKm(trip.origin_lat, trip.origin_lng, trip.destination_lat, trip.destination_lng)
+        : 0;
+      progressPct = totalTripKm > 0
+        ? Math.max(0, Math.min(100, Math.round(((totalTripKm - distToDestinationKm) / totalTripKm) * 100)))
+        : 0;
+    }
 
     const memberLocationState = {
       userId,
@@ -371,6 +389,7 @@ export const eventEngine = {
       speed: buffer.currentStatus === 'ARRIVED' || buffer.currentStatus === 'STOPPED' ? 0 : Math.round(speed * 10) / 10,
       heading: Math.round(heading),
       timestamp,
+      receivedAt,
       status: buffer.currentStatus,
       isLeader: false, // will be evaluated in centroid loop below
       routeProgress: progressPct,
@@ -380,8 +399,11 @@ export const eventEngine = {
       stopDurationSeconds,
       isLongStop: buffer.isLongStopAlerted,
       eta: buffer.currentStatus === 'ARRIVED' ? 'Arrived' : individualEta.formattedEta,
-      distanceToDestinationKm: Math.round(distToDestinationKm * 10) / 10,
-      lastSeen: new Date(timestamp).toISOString(),
+      etaAt: buffer.currentStatus === 'ARRIVED' ? null : individualEta.etaAt,
+      etaMinutes: buffer.currentStatus === 'ARRIVED' ? 0 : individualEta.totalMinutes,
+      isEtaEstimate: individualEta.isEstimate,
+      distanceToDestinationKm: Number.isFinite(remainingDistKm) ? Math.round(remainingDistKm * 10) / 10 : null,
+      lastSeen: new Date(receivedAt).toISOString(),
       isStale: false,
       locationSharing: true
     };
@@ -392,8 +414,9 @@ export const eventEngine = {
     const allLocations = await redisStore.hgetall(`trip:${tripId}:locations`);
     const activeLocations = Object.values(allLocations).filter(loc => {
       if (loc.locationSharing === false) return false;
-      if (loc.timestamp > 1000000000000) {
-        const ageSeconds = (Date.now() - loc.timestamp) / 1000;
+      const refTime = loc.receivedAt || (loc.timestamp > 1000000000000 ? loc.timestamp : null);
+      if (refTime) {
+        const ageSeconds = (Date.now() - refTime) / 1000;
         return ageSeconds < 180;
       }
       return true;
@@ -416,9 +439,11 @@ export const eventEngine = {
 
     const centroid = calculateCentroid(activeLocations.map(l => ({ latitude: l.latitude, longitude: l.longitude })));
 
-    let groupEta = { formattedEta: 'N/A', totalMinutes: 0 };
+    let groupEta = { formattedEta: 'ETA unavailable', totalMinutes: null, etaAt: null, arrivalTimestamp: null, isEstimate: !routePolylineCoords };
     if (centroid) {
-      groupEta = mapService.calculateGroupEta(activeLocations, trip.destination_lat, trip.destination_lng);
+      groupEta = mapService.calculateGroupEta(activeLocations, trip.destination_lat, trip.destination_lng, {
+        routePolyline: routePolylineCoords
+      });
 
       // Calculate each member's distance from centroid and evaluate Split/Rejoin & Leader badge
       for (const loc of activeLocations) {

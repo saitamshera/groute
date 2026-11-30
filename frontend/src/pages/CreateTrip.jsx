@@ -1,16 +1,17 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate, useSearchParams, useLocation, Link } from 'react-router-dom';
-import { Navigation, MapPin, Calendar, Clock, ArrowRight, ArrowLeft, Route, Check, Plus, UserPlus, Sparkles } from 'lucide-react';
+import { Clock, ArrowRight, ArrowLeft, Route, Check, Plus, UserPlus, ArrowUpDown } from 'lucide-react';
 import api from '../services/api.js';
 import useTripStore from '../store/tripStore.js';
 import CreateGroupModal from './CreateGroupModal.jsx';
 import JoinGroupModal from './JoinGroupModal.jsx';
 import LocationInput from '../components/common/LocationInput.jsx';
+import RoutePreviewMap from '../components/map/RoutePreviewMap.jsx';
 
-// Popular road trip presets for quick 1-click selection
 const tripPresets = [
   {
     name: 'Delhi to Manali Expedition',
+    shortLabel: 'Delhi → Manali · 535 km',
     origin: 'Connaught Place, New Delhi',
     destination: 'Mall Road, Manali, Himachal Pradesh',
     origin_lat: 28.6315,
@@ -21,7 +22,8 @@ const tripPresets = [
     duration: '11h 30m'
   },
   {
-    name: 'Mumbai to Goa Scenic Coastal Highway',
+    name: 'Mumbai to Goa Coastal Highway',
+    shortLabel: 'Mumbai → Goa · 585 km',
     origin: 'Bandra West, Mumbai',
     destination: 'Panaji, Goa',
     origin_lat: 19.0596,
@@ -32,7 +34,8 @@ const tripPresets = [
     duration: '10h 45m'
   },
   {
-    name: 'Bengaluru to Coorg Coffee Trails',
+    name: 'Bengaluru to Coorg Trails',
+    shortLabel: 'Bengaluru → Coorg · 248 km',
     origin: 'Indiranagar, Bengaluru',
     destination: 'Madikeri, Coorg, Karnataka',
     origin_lat: 12.9716,
@@ -48,18 +51,20 @@ export function CreateTrip() {
   const [searchParams] = useSearchParams();
   const location = useLocation();
   const initialGroupId = searchParams.get('group') || '';
+  const initialMode = searchParams.get('mode') === 'solo' ? 'solo' : 'group';
   const navigate = useNavigate();
 
+  const [tripType, setTripType] = useState(initialMode);
   const [groups, setGroups] = useState([]);
   const [groupId, setGroupId] = useState(initialGroupId);
   const [tripName, setTripName] = useState('Delhi to Manali Road Trip');
-  
+
   const [originLoc, setOriginLoc] = useState({
     address: 'Connaught Place, New Delhi',
     lat: 28.6315,
     lng: 77.2167
   });
-  
+
   const [destLoc, setDestLoc] = useState({
     address: 'Mall Road, Manali, Himachal Pradesh',
     lat: 32.2396,
@@ -73,7 +78,6 @@ export function CreateTrip() {
   const [isRouting, setIsRouting] = useState(false);
 
   const [isLoading, setIsLoading] = useState(false);
-  const [isLoadingGroups, setIsLoadingGroups] = useState(true);
   const [error, setError] = useState('');
 
   const [isCreateGroupOpen, setIsCreateGroupOpen] = useState(false);
@@ -89,20 +93,15 @@ export function CreateTrip() {
   }, [location.state]);
 
   const fetchGroups = async () => {
-    setIsLoadingGroups(true);
     try {
       const data = await api.getGroups();
       const loadedGroups = data.groups || [];
       setGroups(loadedGroups);
-      if (loadedGroups.length > 0) {
-        if (!groupId || !loadedGroups.some(g => g.id === groupId)) {
-          setGroupId(loadedGroups[0].id);
-        }
+      if (loadedGroups.length > 0 && (!groupId || !loadedGroups.some(g => g.id === groupId))) {
+        setGroupId(loadedGroups[0].id);
       }
     } catch (err) {
       console.error('Failed to load groups:', err);
-    } finally {
-      setIsLoadingGroups(false);
     }
   };
 
@@ -110,7 +109,6 @@ export function CreateTrip() {
     fetchGroups();
   }, []);
 
-  // Recalculate route whenever valid origin & destination are provided
   useEffect(() => {
     const normalizedOrigin = originLoc && Number.isFinite(Number(originLoc.lat)) && Number.isFinite(Number(originLoc.lng))
       ? { ...originLoc, lat: Number(originLoc.lat), lng: Number(originLoc.lng) }
@@ -132,9 +130,7 @@ export function CreateTrip() {
               const remainingMins = mins % 60;
 
               let summary = r.legs?.[0]?.summary || `Route Option ${index + 1}`;
-              if (!summary || summary === '') {
-                summary = index === 0 ? 'Fastest Route' : `Alternative Route ${index}`;
-              }
+              if (!summary) summary = index === 0 ? 'Fastest Route' : `Alternative Route ${index}`;
 
               const coords = Array.isArray(r.geometry?.coordinates)
                 ? r.geometry.coordinates.map(([lng, lat]) => [lat, lng])
@@ -144,6 +140,7 @@ export function CreateTrip() {
                 summary,
                 distance: `${distKm} km`,
                 duration: hrs > 0 ? `${hrs}h ${remainingMins}m` : `${remainingMins}m`,
+                coords,
                 polyline: JSON.stringify(coords)
               };
             });
@@ -155,22 +152,26 @@ export function CreateTrip() {
           } else {
             setRouteAlternatives([]);
             setDistance('-- km');
-            setDuration('-- h -- m');
+            setDuration('--');
           }
         })
-        .catch(err => {
-          console.error('OSRM Route calculation failed', err);
+        .catch(() => {
           setRouteAlternatives([]);
           setDistance('-- km');
-          setDuration('-- h -- m');
+          setDuration('--');
         })
         .finally(() => setIsRouting(false));
     } else {
       setRouteAlternatives([]);
       setDistance('-- km');
-      setDuration('-- h -- m');
+      setDuration('--');
     }
   }, [originLoc, destLoc]);
+
+  const activeCoords = useMemo(
+    () => routeAlternatives[selectedRouteIndex]?.coords || [],
+    [routeAlternatives, selectedRouteIndex]
+  );
 
   const handleRouteSelect = (idx) => {
     setSelectedRouteIndex(idx);
@@ -178,52 +179,30 @@ export function CreateTrip() {
     setDuration(routeAlternatives[idx].duration);
   };
 
+  const handleSwapLocations = () => {
+    const prevOrigin = originLoc;
+    setOriginLoc(destLoc);
+    setDestLoc(prevOrigin);
+  };
+
   const handleGroupCreatedOrJoined = (newGroup) => {
     if (newGroup && newGroup.id) {
-      setGroups((prev) => {
-        const exists = prev.some(g => g.id === newGroup.id);
-        if (exists) return prev;
-        return [newGroup, ...prev];
-      });
+      setGroups((prev) => (prev.some(g => g.id === newGroup.id) ? prev : [newGroup, ...prev]));
       setGroupId(newGroup.id);
       setError('');
     }
     fetchGroups();
   };
 
-  const handleQuickCreateGroup = async () => {
-    setIsLoading(true);
-    setError('');
-    try {
-      const data = await api.createGroup({ name: 'Himalayan Convoy 2026' });
-      if (data.group) {
-        handleGroupCreatedOrJoined(data.group);
-      }
-    } catch (err) {
-      setError(err.message || 'Failed to create group');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   const handleApplyPreset = (preset) => {
     setTripName(preset.name);
-    setOriginLoc({
-      address: preset.origin,
-      lat: preset.origin_lat,
-      lng: preset.origin_lng
-    });
-    setDestLoc({
-      address: preset.destination,
-      lat: preset.destination_lat,
-      lng: preset.destination_lng
-    });
-    // Distance and duration will auto-update via the useEffect!
+    setOriginLoc({ address: preset.origin, lat: preset.origin_lat, lng: preset.origin_lng });
+    setDestLoc({ address: preset.destination, lat: preset.destination_lat, lng: preset.destination_lng });
   };
 
   const handleCreate = async (e) => {
     e.preventDefault();
-    if (!groupId) {
+    if (tripType === 'group' && !groupId) {
       setError('Please select or create a travel group first.');
       return;
     }
@@ -243,19 +222,9 @@ export function CreateTrip() {
     setError('');
 
     try {
-      console.log('[CreateTrip] Sending trip data payload:', {
-        origin: originLoc.address,
-        origin_lat: originLoc.lat,
-        origin_lng: originLoc.lng,
-        destination: destLoc.address,
-        destination_lat: destLoc.lat,
-        destination_lng: destLoc.lng,
-        distance,
-        estimated_duration: duration
-      });
-
       const data = await api.createTrip({
-        group_id: groupId,
+        tripType,
+        group_id: tripType === 'solo' ? null : groupId,
         name: tripName.trim(),
         origin: normalizedOrigin.address.trim(),
         destination: normalizedDestination.address.trim(),
@@ -268,23 +237,19 @@ export function CreateTrip() {
         route_polyline: routeAlternatives[selectedRouteIndex]?.polyline || ''
       });
 
-      if (!data || !data.trip || !data.trip.id) {
+      if (!data?.trip?.id) {
         throw new Error('Trip was created but no trip ID was returned by server.');
       }
 
-      // Automatically activate trip for immediate live convoy tracking
       try {
         await api.startTrip(data.trip.id);
       } catch (startErr) {
         console.warn('Trip created, start warning:', startErr);
       }
 
-      // Explicitly wipe any lingering simulation or map state from the previous trip
       useTripStore.getState().resetTrip();
-
       navigate(`/trips/${data.trip.id}`);
     } catch (err) {
-      console.error('[CreateTrip] Error creating trip:', err);
       setError(err.message || 'Failed to create trip. Please try again.');
     } finally {
       setIsLoading(false);
@@ -292,241 +257,264 @@ export function CreateTrip() {
   };
 
   return (
-    <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6 relative z-10">
-      {/* Header */}
-      <div className="flex items-center gap-3">
-        <Link
-          to="/dashboard"
-          className="p-2 rounded-full hover:bg-[#e8eaed] text-[#5f6368] transition-colors"
-        >
-          <ArrowLeft className="w-5 h-5" />
-        </Link>
-        <div>
-          <span className="text-[10px] uppercase tracking-[0.1em] text-[#5f6368] font-bold block mb-0.5">New Journey</span>
-          <h1 className="text-2xl sm:text-3xl font-bold text-[#202124] leading-tight">Plan Group Road Trip</h1>
+    <div className="w-full min-h-[calc(100dvh-3.5rem)] lg:grid lg:grid-cols-[440px_1fr] bg-white">
+      {/* Mobile Compact Route Preview Map */}
+      <div className="lg:hidden relative h-[200px] w-full border-b border-[#E8EAED]">
+        <RoutePreviewMap origin={originLoc} destination={destLoc} polylineCoords={activeCoords} interactive={false} />
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-[500] px-3 py-1 rounded-full bg-white shadow-gmap text-xs font-medium text-[#202124] tabular-nums whitespace-nowrap">
+          {isRouting ? 'Calculating route…' : `${distance} · ${duration}`}
         </div>
       </div>
 
-      {/* Quick Highway Presets */}
-      <div>
-        <span className="text-xs font-bold text-[#5f6368] block mb-2.5">
-          Select a Popular Highway Route Preset:
-        </span>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {tripPresets.map((preset, idx) => (
-            <button
-              key={idx}
-              type="button"
-              onClick={() => handleApplyPreset(preset)}
-              className={`p-4 rounded-xl text-left transition-all transform hover:-translate-y-0.5 ${
-                tripName === preset.name
-                  ? 'bg-white shadow-[0_1px_3px_1px_rgba(26,115,232,0.15),0_1px_2px_0_rgba(26,115,232,0.3)] ring-2 ring-[#1a73e8]'
-                  : 'bg-white shadow-[0_1px_2px_0_rgba(60,64,67,0.3),0_1px_3px_1px_rgba(60,64,67,0.15)] hover:shadow-[0_2px_6px_2px_rgba(60,64,67,0.15),0_1px_2px_0_rgba(60,64,67,0.3)]'
-              }`}
-            >
-              <div className="flex items-start gap-2">
-                <Route className="w-4 h-4 text-[#1a73e8] shrink-0 mt-0.5" />
-                <p className="text-sm font-bold text-[#202124] leading-snug">{preset.name}</p>
-              </div>
-              <div className="flex items-center justify-between text-xs text-[#5f6368] mt-3">
-                <span className="font-mono">{preset.distance}</span>
-                <span className="bg-[#e8f0fe] text-[#1a73e8] px-2 py-0.5 rounded-full font-bold font-mono">{preset.duration}</span>
-              </div>
-            </button>
-          ))}
+      {/* Left Panel: Compact Google Maps Form */}
+      <div className="bg-white lg:border-r border-[#E8EAED] lg:h-[calc(100dvh-3.5rem)] lg:overflow-y-auto flex flex-col">
+        <div className="px-5 pt-4 pb-3 border-b border-[#E8EAED] flex items-center gap-2.5 shrink-0">
+          <Link
+            to="/dashboard"
+            className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-[#F1F3F4] text-[#5F6368] transition-colors"
+            aria-label="Back to Dashboard"
+          >
+            <ArrowLeft className="w-[18px] h-[18px]" strokeWidth={1.75} />
+          </Link>
+          <h1 className="font-display text-lg font-semibold text-[#202124]">Plan Group Road Trip</h1>
         </div>
-      </div>
 
-      {/* Trip Form */}
-      <div className="bg-white p-6 sm:p-8 rounded-3xl shadow-[0_1px_2px_0_rgba(60,64,67,0.3),0_1px_3px_1px_rgba(60,64,67,0.15)]">
-        {error && (
-          <div className="mb-6 p-3 rounded-2xl bg-[#fce8e6] border border-[#fad2cf] text-[#c5221f] text-xs font-bold">
-            {error}
-          </div>
-        )}
+        <form onSubmit={handleCreate} className="flex-1 flex flex-col justify-between px-5 py-4 space-y-4">
+          <div className="space-y-4">
+            {/* Material 3 Segmented Mode Toggle: Group Convoy | Solo Trip */}
+            <div className="grid grid-cols-2 p-1 rounded-full bg-[#F1F3F4] border border-[#E8EAED]">
+              <button
+                type="button"
+                onClick={() => setTripType('group')}
+                className={`py-2 rounded-full text-xs font-medium transition-colors ${
+                  tripType === 'group' ? 'bg-white text-[#1A73E8] shadow-gmap-sm' : 'text-[#5F6368] hover:text-[#202124]'
+                }`}
+              >
+                Group Convoy
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTripType('solo');
+                  setError('');
+                }}
+                className={`py-2 rounded-full text-xs font-medium transition-colors ${
+                  tripType === 'solo' ? 'bg-white text-[#1A73E8] shadow-gmap-sm' : 'text-[#5F6368] hover:text-[#202124]'
+                }`}
+              >
+                Solo Trip
+              </button>
+            </div>
 
-        <form onSubmit={handleCreate} className="space-y-6">
-          {/* Group Selector */}
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <label className="block text-sm font-bold text-[#3c4043]">Select Travel Group</label>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsJoinGroupOpen(true)}
-                  className="text-sm font-bold text-[#1a73e8] hover:text-[#1557d0] flex items-center gap-1.5 p-1 transition-colors"
-                >
-                  <UserPlus className="w-4 h-4" />
-                  <span>Join Code</span>
-                </button>
-                <span className="text-[#dadce0]">·</span>
-                <button
-                  type="button"
-                  onClick={() => setIsCreateGroupOpen(true)}
-                  className="text-sm font-bold text-[#1a73e8] hover:text-[#1557d0] flex items-center gap-1.5 p-1 transition-colors"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>New Group</span>
-                </button>
+            {/* Compact Preset Chips */}
+            <div>
+              <span className="text-[11px] font-medium text-[#5F6368] block mb-2">Quick Route Presets</span>
+              <div className="flex flex-wrap gap-1.5">
+                {tripPresets.map((preset, idx) => {
+                  const active = tripName === preset.name;
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => handleApplyPreset(preset)}
+                      className={`px-3 py-1.5 rounded-full text-xs font-medium transition-colors tabular-nums ${
+                        active
+                          ? 'bg-[#E8F0FE] text-[#1A73E8] border border-[#D2E3FC]'
+                          : 'bg-[#F1F3F4] text-[#202124] hover:bg-[#E8EAED] border border-transparent'
+                      }`}
+                    >
+                      {preset.shortLabel}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            {groups.length === 0 ? (
-              <div className="p-5 rounded-xl bg-white shadow-[0_1px_2px_0_rgba(60,64,67,0.3),0_1px_3px_1px_rgba(60,64,67,0.15)] space-y-4">
-                <div className="flex items-start gap-3">
-                  <div className="p-2 bg-[#f1f3f4] rounded-full text-[#5f6368] shrink-0 mt-0.5">
-                    <UserPlus className="w-5 h-5" />
-                  </div>
-                  <span className="text-sm text-[#5f6368] leading-relaxed">
-                    No travel groups found. Create or join a group to start planning your road trip.
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-3 pl-11">
+            {error && (
+              <div className="p-3 rounded-xl bg-[#FCE8E6] text-[#D93025] text-xs font-medium">
+                {error}
+              </div>
+            )}
+
+            {/* Travel Group Selector (Hidden in Solo Trip mode) */}
+            {tripType === 'group' && (
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-xs font-medium text-[#5F6368]">Travel Group</label>
+                <div className="flex items-center gap-2 text-xs font-medium">
+                  <button
+                    type="button"
+                    onClick={() => setIsJoinGroupOpen(true)}
+                    className="text-[#1A73E8] hover:underline flex items-center gap-1"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    <span>Join</span>
+                  </button>
+                  <span className="text-[#DADCE0]">·</span>
                   <button
                     type="button"
                     onClick={() => setIsCreateGroupOpen(true)}
-                    className="px-4 py-2 rounded-full bg-[#1a73e8] hover:bg-[#1557d0] text-white text-sm font-bold shadow-[0_1px_2px_0_rgba(60,64,67,0.3),0_1px_3px_1px_rgba(60,64,67,0.15)] transition-all flex items-center gap-1.5"
+                    className="text-[#1A73E8] hover:underline flex items-center gap-1"
                   >
-                    <Plus className="w-4 h-4" />
-                    <span>Create Travel Group</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleQuickCreateGroup}
-                    className="px-4 py-2 rounded-full bg-white hover:bg-[#f8f9fa] text-[#3c4043] text-sm font-bold transition-all flex items-center gap-1.5 shadow-[0_1px_2px_0_rgba(60,64,67,0.3),0_1px_3px_1px_rgba(60,64,67,0.15)]"
-                  >
-                    <Sparkles className="w-4 h-4 text-[#f9ab00]" />
-                    <span>Quick Create Demo Group</span>
+                    <Plus className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    <span>New Group</span>
                   </button>
                 </div>
               </div>
-            ) : (
-              <select
-                value={groupId}
-                onChange={(e) => setGroupId(e.target.value)}
-                className="w-full px-4 py-3 rounded-[10px] bg-white border border-[#dadce0] text-[#202124] text-sm focus:outline-none focus:border-[#1a73e8] focus:shadow-[0_0_0_2px_rgba(26,115,232,0.2)] transition-shadow"
-              >
-                {groups.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.name} (Code: {g.invite_code}) {g.isOwner ? '• Owner' : '• Member'}
-                  </option>
-                ))}
-              </select>
+
+              {groups.length === 0 ? (
+                <div className="p-3 rounded-xl bg-[#F8F9FA] border border-[#E8EAED] flex items-center justify-between gap-2">
+                  <span className="text-xs text-[#5F6368]">No groups yet.</span>
+                  <button
+                    type="button"
+                    onClick={() => setIsCreateGroupOpen(true)}
+                    className="px-3 py-1.5 rounded-full bg-[#1A73E8] text-white text-xs font-medium"
+                  >
+                    Create Group
+                  </button>
+                </div>
+              ) : (
+                <select
+                  value={groupId}
+                  onChange={(e) => setGroupId(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E8EAED] text-[#202124] text-sm focus:outline-none focus:border-[#1A73E8]"
+                >
+                  {groups.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name} ({g.invite_code})
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
             )}
-          </div>
 
-          {/* Trip Name */}
-          <div>
-            <label className="block text-sm font-bold text-[#3c4043] mb-2">Trip Name</label>
-            <input
-              type="text"
-              required
-              value={tripName}
-              onChange={(e) => setTripName(e.target.value)}
-              placeholder="e.g. Manali Expedition 2026"
-              className="w-full px-4 py-3 rounded-[10px] bg-white border border-[#dadce0] text-[#202124] placeholder-[#80868b] text-sm focus:outline-none focus:border-[#1a73e8] focus:shadow-[0_0_0_2px_rgba(26,115,232,0.2)] transition-shadow"
-            />
-          </div>
-
-          {/* Origin & Destination */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+            {/* Trip Name */}
             <div>
+              <label className="block text-xs font-medium text-[#5F6368] mb-1.5">Trip Name</label>
+              <input
+                type="text"
+                required
+                value={tripName}
+                onChange={(e) => setTripName(e.target.value)}
+                placeholder="e.g. Manali Expedition 2026"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E8EAED] text-[#202124] placeholder-[#80868B] text-sm focus:outline-none focus:border-[#1A73E8]"
+              />
+            </div>
+
+            {/* Stacked Origin & Destination with Swap */}
+            <div className="relative space-y-2.5">
               <LocationInput
                 label="Origin"
                 placeholder="Starting point"
                 value={originLoc}
                 onChange={setOriginLoc}
-                iconColor="text-[#1e8e3e]"
+                iconColor="text-[#188038]"
               />
-            </div>
 
-            <div>
+              <div className="flex justify-end -my-1 relative z-10 pr-2">
+                <button
+                  type="button"
+                  onClick={handleSwapLocations}
+                  title="Swap origin and destination"
+                  aria-label="Swap origin and destination"
+                  className="w-8 h-8 rounded-full bg-white border border-[#E8EAED] shadow-gmap-sm flex items-center justify-center text-[#5F6368] hover:text-[#1A73E8] hover:bg-[#F8F9FA] transition-colors"
+                >
+                  <ArrowUpDown className="w-3.5 h-3.5" strokeWidth={1.75} />
+                </button>
+              </div>
+
               <LocationInput
                 label="Destination"
-                placeholder="Final Destination"
+                placeholder="Final destination"
                 value={destLoc}
                 onChange={setDestLoc}
-                iconColor="text-[#d93025]"
+                iconColor="text-[#D93025]"
               />
             </div>
-          </div>
 
-          {/* Route Preview Summary Card */}
-          <div className="bg-[#e8f0fe] p-5 rounded-[12px] flex flex-col sm:flex-row sm:items-center justify-between gap-4 mt-2">
-            <div className="flex items-center gap-3">
-              <div className="p-2.5 rounded-full bg-white text-[#1a73e8] shadow-sm">
-                <Route className="w-5 h-5" />
+            {/* Compact Route Summary Strip */}
+            <div className="bg-[#F8F9FA] border border-[#E8EAED] px-3.5 py-2.5 rounded-xl flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-xs text-[#5F6368]">
+                <Route className="w-4 h-4 text-[#1A73E8]" strokeWidth={1.75} />
+                <span className="font-medium text-[#202124]">Route Summary</span>
               </div>
-              <div>
-                <p className="text-sm font-bold text-[#1a73e8]">Estimated Route Summary</p>
-                <p className="text-xs text-[#1a73e8]/80 mt-0.5">Calculated via Road Geodesic Matrix</p>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-6 sm:text-right">
-              <div>
-                <span className="text-xs text-[#1a73e8]/80 uppercase block font-medium mb-0.5">Distance</span>
-                <span className="font-mono text-lg font-bold text-[#1a73e8]">{isRouting ? '...' : distance}</span>
-              </div>
-              <div>
-                <span className="text-xs text-[#1a73e8]/80 uppercase block font-medium mb-0.5">Est. Time</span>
-                <span className="font-mono text-lg font-bold text-[#1a73e8] flex items-center gap-1.5">
-                  <Clock className="w-4 h-4" />
-                  {isRouting ? '...' : duration}
+              <div className="flex items-center gap-3 text-xs font-semibold text-[#1A73E8] tabular-nums">
+                <span>{isRouting ? '…' : distance}</span>
+                <span className="text-[#DADCE0]">·</span>
+                <span className="flex items-center gap-1">
+                  <Clock className="w-3.5 h-3.5" strokeWidth={1.75} />
+                  {isRouting ? '…' : duration}
                 </span>
               </div>
             </div>
+
+            {/* Route Alternatives */}
+            {!isRouting && routeAlternatives.length > 0 && (
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-[#5F6368]">Route Option</label>
+                <div className="divide-y divide-[#E8EAED] border border-[#E8EAED] rounded-xl overflow-hidden">
+                  {routeAlternatives.map((alt, idx) => {
+                    const selected = selectedRouteIndex === idx;
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => handleRouteSelect(idx)}
+                        className={`w-full flex items-center justify-between px-3.5 py-2.5 text-left transition-colors ${
+                          selected ? 'bg-[#E8F0FE]/60' : 'bg-white hover:bg-[#F8F9FA]'
+                        }`}
+                      >
+                        <div className="min-w-0 pr-2">
+                          <p className={`text-xs font-semibold truncate ${selected ? 'text-[#1A73E8]' : 'text-[#202124]'}`}>
+                            {alt.summary}
+                            {idx === 0 && (
+                              <span className="ml-2 text-[10px] font-medium px-1.5 py-0.5 rounded bg-[#E6F4EA] text-[#188038]">
+                                Fastest
+                              </span>
+                            )}
+                          </p>
+                          <p className="text-[11px] text-[#5F6368] tabular-nums mt-0.5">
+                            {alt.distance} · {alt.duration}
+                          </p>
+                        </div>
+                        {selected && <Check className="w-4 h-4 text-[#1A73E8] shrink-0" strokeWidth={2} />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* Route Alternatives Selection */}
-          {!isRouting && routeAlternatives.length > 0 && (
-            <div className="space-y-3 mt-6">
-              <label className="block text-sm font-bold text-[#3c4043]">Select Planned Route</label>
-              <div className="flex flex-col gap-3">
-                {routeAlternatives.map((alt, idx) => (
-                  <button
-                    key={idx}
-                    type="button"
-                    onClick={() => handleRouteSelect(idx)}
-                    className={`flex items-center justify-between p-4 rounded-xl text-left transition-all ${
-                      selectedRouteIndex === idx
-                        ? 'bg-[#e8f0fe] shadow-[0_1px_3px_1px_rgba(26,115,232,0.15),0_1px_2px_0_rgba(26,115,232,0.3)] ring-2 ring-[#1a73e8]'
-                        : 'bg-white shadow-[0_1px_2px_0_rgba(60,64,67,0.3),0_1px_3px_1px_rgba(60,64,67,0.15)] hover:shadow-[0_2px_6px_2px_rgba(60,64,67,0.15),0_1px_2px_0_rgba(60,64,67,0.3)]'
-                    }`}
-                  >
-                    <div>
-                      <p className={`text-sm font-bold ${selectedRouteIndex === idx ? 'text-[#1a73e8]' : 'text-[#202124]'} leading-snug`}>
-                        {alt.summary} {idx === 0 && <span className="ml-2 text-[10px] font-extrabold uppercase px-1.5 py-0.5 rounded bg-[#34a853] text-white">Fastest</span>}
-                      </p>
-                      <p className="text-xs text-[#5f6368] mt-1 flex items-center gap-2">
-                        <span>{alt.distance}</span>
-                        <span className="w-1 h-1 rounded-full bg-[#dadce0]"></span>
-                        <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {alt.duration}</span>
-                      </p>
-                    </div>
-                    {selectedRouteIndex === idx && (
-                      <div className="shrink-0 w-5 h-5 rounded-full bg-[#1a73e8] text-white flex items-center justify-center">
-                        <Check className="w-3.5 h-3.5" />
-                      </div>
-                    )}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={isLoading || !groupId || !originLoc || !destLoc || distance === '-- km' || distance === 'Unknown'}
-            className="w-full py-3.5 mt-2 rounded-full bg-[#1a73e8] hover:bg-[#1557d0] hover:shadow-[0_2px_6px_2px_rgba(60,64,67,0.15),0_1px_2px_0_rgba(60,64,67,0.3)] text-white font-bold text-base shadow-[0_1px_2px_0_rgba(60,64,67,0.3),0_1px_3px_1px_rgba(60,64,67,0.15)] transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <span>{isLoading ? 'Creating Trip...' : 'Create & Proceed to Live Map'}</span>
-            <ArrowRight className="w-5 h-5" />
-          </button>
+          {/* Sticky Primary Submit Button */}
+          <div className="sticky bottom-0 bg-white/95 backdrop-blur-xs pt-3 pb-1 border-t border-[#E8EAED]">
+            <button
+              type="submit"
+              disabled={isLoading || (tripType === 'group' && !groupId) || !originLoc || !destLoc || distance === '-- km' || distance === 'Unknown'}
+              className="w-full py-3 rounded-full bg-[#1A73E8] hover:bg-[#1557D0] text-white font-medium text-sm shadow-gmap-sm transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.99]"
+            >
+              <span>{isLoading ? 'Creating Trip…' : 'Create & Start Trip'}</span>
+              <ArrowRight className="w-4 h-4" strokeWidth={1.75} />
+            </button>
+          </div>
         </form>
       </div>
 
-      {/* Modals */}
+      {/* Right Panel: Live Interactive Leaflet Map Preview */}
+      <div className="hidden lg:block sticky top-14 h-[calc(100dvh-3.5rem)] relative">
+        <RoutePreviewMap origin={originLoc} destination={destLoc} polylineCoords={activeCoords} interactive={true} />
+        <div className="absolute top-4 left-1/2 -translate-x-1/2 z-[500] px-4 py-2 rounded-full bg-white shadow-gmap flex items-center gap-3 text-xs font-medium text-[#202124] tabular-nums">
+          <span className="text-[#188038] font-semibold">{originLoc?.address?.split(',')[0] || 'Origin'}</span>
+          <span className="text-[#80868B]">→</span>
+          <span className="text-[#D93025] font-semibold">{destLoc?.address?.split(',')[0] || 'Destination'}</span>
+          <span className="h-3.5 w-px bg-[#E8EAED]" />
+          <span className="text-[#1A73E8] font-semibold">
+            {isRouting ? 'Calculating…' : `${distance} · ${duration}`}
+          </span>
+        </div>
+      </div>
+
       <CreateGroupModal
         isOpen={isCreateGroupOpen}
         onClose={() => setIsCreateGroupOpen(false)}

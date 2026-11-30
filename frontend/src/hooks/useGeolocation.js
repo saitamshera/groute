@@ -10,7 +10,7 @@ export function useGeolocation(tripId) {
   const lastSentTimeRef = useRef(0);
   const watchIdRef = useRef(null);
 
-  const { trip, isSharingLocation } = useTripStore();
+  const { trip, isSharingLocation, setGpsWarning } = useTripStore();
   const { user } = useAuthStore();
 
   useEffect(() => {
@@ -23,12 +23,22 @@ export function useGeolocation(tripId) {
         watchIdRef.current = null;
         setGpsStatus('idle');
       }
+      setGpsWarning(null);
+      return;
+    }
+
+    if (typeof window !== 'undefined' && window.isSecureContext === false) {
+      const httpsMsg = 'GPS requires HTTPS on mobile';
+      setGpsStatus('error');
+      setGpsError(httpsMsg);
+      setGpsWarning(httpsMsg);
       return;
     }
 
     if (!('geolocation' in navigator)) {
       setGpsStatus('error');
       setGpsError('Geolocation is not supported by your browser.');
+      setGpsWarning('Geolocation is not supported');
       return;
     }
 
@@ -61,6 +71,7 @@ export function useGeolocation(tripId) {
     const handleSuccess = (position) => {
       setGpsStatus('tracking');
       setGpsError(null);
+      setGpsWarning(null);
 
       const now = Date.now();
       // Throttle: Send at most once every 3.5 seconds

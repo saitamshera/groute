@@ -42,3 +42,48 @@ export function timeAgo(isoStringOrTimestamp) {
   if (hours < 24) return `${hours}h ago`;
   return `${Math.floor(hours / 24)}d ago`;
 }
+
+export function formatEtaCountdown(etaAt, now = Date.now(), isEstimate = false) {
+  if (!etaAt) {
+    return {
+      clockTime: null,
+      remaining: null,
+      display: 'ETA unavailable'
+    };
+  }
+
+  const targetMs = new Date(etaAt).getTime();
+  if (!Number.isFinite(targetMs)) {
+    return {
+      clockTime: null,
+      remaining: null,
+      display: 'ETA unavailable'
+    };
+  }
+
+  const clockTime = new Date(targetMs).toLocaleTimeString([], {
+    hour: 'numeric',
+    minute: '2-digit'
+  });
+  const prefix = isEstimate ? '~' : '';
+  const diffMs = targetMs - now;
+
+  if (diffMs <= 0) {
+    return {
+      clockTime,
+      remaining: `${prefix}Arriving now`,
+      display: `${prefix}Arriving now · ${clockTime}`
+    };
+  }
+
+  const totalMinutes = Math.max(1, Math.round(diffMs / 60000));
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  const remainingText = hours > 0 ? `${hours}h ${mins}m` : `${mins}m`;
+
+  return {
+    clockTime,
+    remaining: `${prefix}${remainingText}`,
+    display: `${prefix}${remainingText} · ${clockTime}`
+  };
+}

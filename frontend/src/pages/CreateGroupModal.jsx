@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
-import { X, Users, Copy, Check, ArrowRight } from 'lucide-react';
+import { X, Users, Check, ArrowRight } from 'lucide-react';
 import api from '../services/api.js';
+import InviteShareCard from '../components/common/InviteShareCard.jsx';
 
 export function CreateGroupModal({ isOpen, onClose, onGroupCreated }) {
   const [name, setName] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [createdGroup, setCreatedGroup] = useState(null);
-  const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
 
   if (!isOpen) return null;
@@ -28,13 +28,6 @@ export function CreateGroupModal({ isOpen, onClose, onGroupCreated }) {
     }
   };
 
-  const handleCopy = () => {
-    if (!createdGroup?.invite_code) return;
-    navigator.clipboard.writeText(createdGroup.invite_code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2500);
-  };
-
   const handleClose = () => {
     setName('');
     setCreatedGroup(null);
@@ -43,89 +36,79 @@ export function CreateGroupModal({ isOpen, onClose, onGroupCreated }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#202124]/40 backdrop-blur-xs animate-in fade-in duration-200">
-      <div className="relative w-full max-w-md bg-white border border-[#dadce0] rounded-3xl p-6 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/30 backdrop-blur-[2px]">
+      <div className="relative w-full sm:max-w-md bg-white border border-[#E8EAED] rounded-t-2xl sm:rounded-2xl p-5 sm:p-6 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:pb-6 shadow-gmap max-h-[90dvh] overflow-y-auto">
+        <div className="w-8 h-1 bg-[#DADCE0] rounded-full mx-auto mb-3 sm:hidden" />
+
         <button
+          type="button"
           onClick={handleClose}
-          className="absolute top-4 right-4 p-2 rounded-full text-[#5f6368] hover:text-[#202124] hover:bg-[#f1f3f4] transition-colors"
+          aria-label="Close"
+          className="absolute top-3.5 right-3.5 w-10 h-10 rounded-full flex items-center justify-center text-[#5F6368] hover:text-[#202124] hover:bg-[#F1F3F4] transition-colors touch-manipulation"
         >
-          <X className="w-5 h-5" />
+          <X className="w-5 h-5" strokeWidth={1.75} />
         </button>
 
         {!createdGroup ? (
           <div>
-            <div className="flex items-center gap-3 mb-5">
-              <div className="w-10 h-10 rounded-full bg-[#e8f0fe] flex items-center justify-center text-[#1a73e8]">
-                <Users className="w-5 h-5" />
+            <div className="flex items-center gap-3 mb-5 pr-8">
+              <div className="w-10 h-10 rounded-full bg-[#E8F0FE] flex items-center justify-center text-[#1A73E8] shrink-0">
+                <Users className="w-5 h-5" strokeWidth={1.75} />
               </div>
               <div>
-                <h3 className="text-lg font-bold text-[#202124]">Create Travel Group</h3>
-                <p className="text-xs text-[#5f6368]">Plan and track trips with your friends</p>
+                <h3 className="font-display text-base sm:text-lg font-semibold text-[#202124]">Create Travel Group</h3>
+                <p className="text-xs text-[#5F6368]">Plan and track trips with your friends</p>
               </div>
             </div>
 
             {error && (
-              <div className="mb-4 p-3 rounded-2xl bg-[#fce8e6] border border-[#fad2cf] text-[#c5221f] text-xs">
+              <div className="mb-4 p-3 rounded-xl bg-[#FCE8E6] text-[#D93025] text-xs font-medium">
                 {error}
               </div>
             )}
 
             <form onSubmit={handleCreate} className="space-y-4">
               <div>
-                <label className="block text-xs font-bold text-[#3c4043] mb-1.5">Group Name</label>
+                <label className="block text-xs font-medium text-[#5F6368] mb-1.5">Group Name</label>
                 <input
                   type="text"
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. Manali Road Trip, Ladakh Riders"
-                  className="w-full px-4 py-2.5 rounded-xl bg-white border border-[#dadce0] text-[#202124] placeholder-[#80868b] text-sm focus:outline-none focus:border-[#1a73e8] transition-colors"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E8EAED] text-[#202124] placeholder-[#80868B] text-base sm:text-sm focus:outline-none focus:border-[#1A73E8]"
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={isLoading || !name.trim()}
-                className="w-full py-2.5 rounded-full bg-[#1a73e8] hover:bg-[#1557d0] text-white font-bold text-sm shadow-sm transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+                className="w-full min-h-[44px] py-2.5 rounded-full bg-[#1A73E8] hover:bg-[#1557D0] text-white font-medium text-sm transition-colors flex items-center justify-center gap-2 disabled:opacity-50 touch-manipulation"
               >
-                <span>{isLoading ? 'Creating Group...' : 'Create Group'}</span>
-                <ArrowRight className="w-4 h-4" />
+                <span>{isLoading ? 'Creating Group…' : 'Create Group'}</span>
+                <ArrowRight className="w-4 h-4" strokeWidth={1.75} />
               </button>
             </form>
           </div>
         ) : (
-          <div className="text-center py-2 animate-in fade-in">
-            <div className="w-14 h-14 rounded-full bg-[#e6f4ea] border border-[#ceead6] text-[#1e8e3e] flex items-center justify-center mx-auto mb-4">
-              <Check className="w-7 h-7" />
+          <div className="text-center py-1">
+            <div className="w-12 h-12 rounded-full bg-[#E6F4EA] text-[#188038] flex items-center justify-center mx-auto mb-3">
+              <Check className="w-6 h-6" strokeWidth={2} />
             </div>
 
-            <h3 className="text-xl font-bold text-[#202124] mb-1">Group Created!</h3>
-            <p className="text-sm text-[#5f6368] mb-6">
-              Share this invite code with your friends to let them join <span className="text-[#202124] font-semibold">{createdGroup.name}</span>.
+            <h3 className="font-display text-lg font-semibold text-[#202124] mb-1">Group Created</h3>
+            <p className="text-xs text-[#5F6368] mb-5">
+              Share this invite code or QR with friends to join <span className="text-[#202124] font-medium">{createdGroup.name}</span>.
             </p>
 
-            <div className="p-4 rounded-2xl bg-[#f8f9fa] border border-[#dadce0] mb-6">
-              <span className="text-[11px] text-[#5f6368] uppercase tracking-wider font-bold block mb-1">
-                Unique Group Invite Code
-              </span>
-              <div className="flex items-center justify-center gap-3">
-                <span className="text-2xl font-mono font-extrabold tracking-widest text-[#1a73e8]">
-                  {createdGroup.invite_code}
-                </span>
-                <button
-                  onClick={handleCopy}
-                  className="p-2 rounded-full bg-white hover:bg-[#f1f3f4] text-[#5f6368] border border-[#dadce0] transition-colors"
-                  title="Copy Invite Code"
-                >
-                  {copied ? <Check className="w-4 h-4 text-[#1e8e3e]" /> : <Copy className="w-4 h-4" />}
-                </button>
-              </div>
-              {copied && <span className="text-[11px] text-[#1e8e3e] font-bold mt-1 block">Copied to clipboard!</span>}
+            <div className="mb-5">
+              <InviteShareCard inviteCode={createdGroup.invite_code} />
             </div>
 
             <button
+              type="button"
               onClick={handleClose}
-              className="w-full py-2.5 rounded-full bg-[#1a73e8] hover:bg-[#1557d0] text-white font-bold text-sm transition-colors"
+              className="w-full min-h-[44px] py-2.5 rounded-full bg-[#1A73E8] hover:bg-[#1557D0] text-white font-medium text-sm transition-colors touch-manipulation"
             >
               Done
             </button>

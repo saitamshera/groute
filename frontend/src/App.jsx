@@ -3,15 +3,28 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import useAuthStore from './store/authStore.js';
 
 import Navbar from './components/common/Navbar.jsx';
-import Login from './pages/Login.jsx';
-import Register from './pages/Register.jsx';
-import Dashboard from './pages/Dashboard.jsx';
-import GroupDetails from './pages/GroupDetails.jsx';
-import CreateTrip from './pages/CreateTrip.jsx';
-import TripDashboard from './pages/TripDashboard.jsx';
-import Settings from './pages/Settings.jsx';
 
+const Login = lazy(() => import('./pages/Login.jsx'));
+const Register = lazy(() => import('./pages/Register.jsx'));
+const Dashboard = lazy(() => import('./pages/Dashboard.jsx'));
+const GroupDetails = lazy(() => import('./pages/GroupDetails.jsx'));
+const CreateTrip = lazy(() => import('./pages/CreateTrip.jsx'));
+const TripDashboard = lazy(() => import('./pages/TripDashboard.jsx'));
+const Settings = lazy(() => import('./pages/Settings.jsx'));
 const TripHistory = lazy(() => import('./pages/TripHistory.jsx'));
+
+function PageSkeleton() {
+  return (
+    <div className="w-full max-w-[1400px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-5 animate-pulse">
+      <div className="h-10 w-64 rounded-full bg-[#E8EAED]" />
+      <div className="h-56 w-full rounded-2xl bg-[#F1F3F4]" />
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        <div className="h-32 rounded-2xl bg-[#F1F3F4]" />
+        <div className="h-32 rounded-2xl bg-[#F1F3F4]" />
+      </div>
+    </div>
+  );
+}
 
 function ProtectedRoute({ children }) {
   const { isAuthenticated, isLoading } = useAuthStore();
@@ -46,7 +59,8 @@ export function App() {
         
         <div className="relative z-10 flex flex-col min-h-screen">
           <Navbar />
-          <main className="flex-1">
+          <main className="flex-1 pb-16 md:pb-0">
+          <Suspense fallback={<PageSkeleton />}>
           <Routes>
             {/* Public Routes */}
             <Route path="/login" element={<Login />} />
@@ -81,15 +95,7 @@ export function App() {
               path="/trips/history"
               element={
                 <ProtectedRoute>
-                  <Suspense
-                    fallback={
-                      <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center bg-[#f8f9fa] text-[#5f6368]">
-                        <div className="w-8 h-8 border-4 border-[#1a73e8] border-t-transparent rounded-full animate-spin" />
-                      </div>
-                    }
-                  >
-                    <TripHistory />
-                  </Suspense>
+                  <TripHistory />
                 </ProtectedRoute>
               }
             />
@@ -113,6 +119,7 @@ export function App() {
             {/* Fallback */}
             <Route path="*" element={<Navigate to="/dashboard" replace />} />
           </Routes>
+          </Suspense>
         </main>
         </div>
       </div>

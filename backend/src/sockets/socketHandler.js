@@ -2,6 +2,9 @@ import jwt from 'jsonwebtoken';
 import db from '../models/db.js';
 import redisStore from '../services/redisStore.js';
 import eventEngine from '../services/eventEngine.js';
+import mapService from '../services/mapService.js';
+import { calculateCentroid } from '../utils/geo.js';
+import { v4 as uuidv4 } from 'uuid';
 
 const JWT_SECRET = process.env.JWT_SECRET;
 
@@ -10,17 +13,65 @@ if (!JWT_SECRET) {
 }
 const isDemoModeEnabled = () => process.env.DEMO_MODE === 'true';
 
+// In-memory presence map: tripId -> Map<userId, Set<socketId>>
+const tripOnlineUsers = new Map();
+
+function getTripOnlineUserIds(tripId) {
+  const usersMap = tripOnlineUsers.get(tripId);
+  return usersMap ? Array.from(usersMap.keys()) : [];
+}
+
+function addTripPresence(tripId, userId, socketId) {
+  if (!tripOnlineUsers.has(tripId)) {
+    tripOnlineUsers.set(tripId, new Map());
+  }
+  const usersMap = tripOnlineUsers.get(tripId);
+  const becameOnline = !usersMap.has(userId) || usersMap.get(userId).size === 0;
+  if (!usersMap.has(userId)) {
+    usersMap.set(userId, new Set());
+  }
+  usersMap.get(userId).add(socketId);
+  return { onlineUserIds: Array.from(usersMap.keys()), becameOnline };
+}
+
+function removeTripPresence(tripId, userId, socketId) {
+  const usersMap = tripOnlineUsers.get(tripId);
+  if (!usersMap) return { onlineUserIds: [], becameOffline: false };
+
+  const sockets = usersMap.get(userId);
+  if (sockets) {
+    sockets.delete(socketId);
+    if (sockets.size === 0) {
+      usersMap.delete(userId);
+    }
+  }
+  if (usersMap.size === 0) {
+    tripOnlineUsers.delete(tripId);
+  }
+
+  const remainingForUser = usersMap.get(userId);
+  const becameOffline = !remainingForUser || remainingForUser.size === 0;
+  return { onlineUserIds: getTripOnlineUserIds(tripId), becameOffline };
+}
+
+function isTripMemberAuthorized(trip, userId) {
+  if (!trip || !userId) return false;
+  const isSolo = trip.trip_type === 'solo' || trip.tripType === 'solo' || !trip.group_id;
+  if (isSolo) {
+    return trip.created_by === userId || trip.owner_id === userId;
+  }
+  return db.tables.get('group_members').some(
+    member => member.group_id === trip.group_id && member.user_id === userId
+  );
+}
+
 function getAuthorizedTrip(socket, tripId) {
   if (!tripId || socket.currentTripId !== tripId) return null;
 
   const trip = db.tables.get('trips').find(t => t.id === tripId);
   if (!trip || trip.status !== 'ACTIVE') return null;
 
-  const isGroupMember = db.tables.get('group_members').some(
-    member => member.group_id === trip.group_id && member.user_id === socket.user.id
-  );
-
-  return isGroupMember ? trip : null;
+  return isTripMemberAuthorized(trip, socket.user.id) ? trip : null;
 }
 
 export function setupSockets(io) {
@@ -55,8 +106,7 @@ export function setupSockets(io) {
     const user = socket.user;
     console.log(`[Socket] User connected: ${user.name} (${user.id})`);
 
-    // Handle Join Trip Room
-    socket.on('join_trip', async ({ tripId }) => {
+    const handleJoinTrip = async ({ tripId } = {}) => {
       if (!tripId) return;
 
       const trip = db.tables.get('trips').find(t => t.id === tripId);
@@ -65,25 +115,47 @@ export function setupSockets(io) {
         return;
       }
 
-      // Check group membership
-      const isMember = db.tables.get('group_members').some(
-        m => m.group_id === trip.group_id && m.user_id === user.id
-      );
-
-      if (!isMember) {
-        socket.emit('error', { message: 'Unauthorized: Not a group member' });
+      // Check solo owner or group membership
+      if (!isTripMemberAuthorized(trip, user.id)) {
+        socket.emit('error', { message: 'Unauthorized: Not a trip member' });
         return;
+      }
+
+      if (socket.currentTripId && socket.currentTripId !== tripId) {
+        handleLeaveTrip({ tripId: socket.currentTripId });
       }
 
       const roomName = `trip:${tripId}`;
       socket.join(roomName);
       socket.currentTripId = tripId;
 
+      const { onlineUserIds } = addTripPresence(tripId, user.id, socket.id);
+
       console.log(`[Socket] ${user.name} joined room ${roomName}`);
 
-      // Send initial locations snapshot from Redis
+      // Send initial locations snapshot from Redis along with initial groupEta, groupCenter & onlineUserIds
       const currentLocations = await redisStore.hgetall(`trip:${tripId}:locations`);
-      socket.emit('locations:snapshot', { locations: currentLocations });
+      const activeLocs = Object.values(currentLocations || {}).filter(
+        loc => loc && loc.locationSharing !== false && loc.latitude && loc.longitude
+      );
+      const groupCenter = activeLocs.length > 0
+        ? calculateCentroid(activeLocs.map(l => ({ latitude: l.latitude, longitude: l.longitude })))
+        : null;
+      const groupEta = mapService.calculateGroupEta(activeLocs, trip.destination_lat, trip.destination_lng, {
+        routePolyline: trip.route_polyline
+      });
+
+      socket.emit('locations:snapshot', {
+        locations: currentLocations,
+        groupCenter,
+        groupEta,
+        onlineUserIds
+      });
+      socket.emit('trip:state', {
+        groupCenter,
+        groupEta,
+        onlineUserIds
+      });
 
       const chatMessages = db.tables.get('chat_messages')
         .filter(message => message.trip_id === tripId)
@@ -98,6 +170,14 @@ export function setupSockets(io) {
         }));
       socket.emit('chat:history', { messages: chatMessages });
 
+      // Broadcast updated room presence to all members in the room
+      io.to(roomName).emit('trip:presence', {
+        tripId,
+        onlineUserIds,
+        userId: user.id,
+        isOnline: true
+      });
+
       // Notify others in the room
       socket.to(roomName).emit('member:joined', {
         user: {
@@ -107,24 +187,42 @@ export function setupSockets(io) {
         },
         timestamp: new Date().toISOString()
       });
-    });
+    };
 
-    // Handle Leave Trip Room
-    socket.on('leave_trip', ({ tripId }) => {
+    const handleLeaveTrip = ({ tripId } = {}) => {
+      if (!tripId) return;
       const roomName = `trip:${tripId}`;
       socket.leave(roomName);
-      socket.currentTripId = null;
+      if (socket.currentTripId === tripId) {
+        socket.currentTripId = null;
+      }
+
+      const { onlineUserIds, becameOffline } = removeTripPresence(tripId, user.id, socket.id);
+      io.to(roomName).emit('trip:presence', {
+        tripId,
+        onlineUserIds,
+        userId: user.id,
+        isOnline: !becameOffline
+      });
 
       socket.to(roomName).emit('member:left', {
         userId: user.id,
         name: user.name,
         timestamp: new Date().toISOString()
       });
-    });
+    };
 
-    socket.on('chat:send', ({ tripId, text }) => {
+    // Handle Join Trip Room (support both join_trip and trip:join)
+    socket.on('join_trip', handleJoinTrip);
+    socket.on('trip:join', handleJoinTrip);
+
+    // Handle Leave Trip Room (support both leave_trip and trip:leave)
+    socket.on('leave_trip', handleLeaveTrip);
+    socket.on('trip:leave', handleLeaveTrip);
+
+    socket.on('chat:send', ({ tripId, text, clientTempId }) => {
       const cleanText = typeof text === 'string' ? text.trim() : '';
-      if (!tripId || tripId !== socket.currentTripId || !cleanText) return;
+      if (!tripId || !getAuthorizedTrip(socket, tripId) || !cleanText) return;
 
       const message = {
         id: `${socket.id}-${Date.now()}`,
@@ -138,11 +236,59 @@ export function setupSockets(io) {
 
       io.to(`trip:${tripId}`).emit('chat:message', {
         id: message.id,
+        clientTempId: typeof clientTempId === 'string' ? clientTempId : undefined,
         userId: user.id,
         userName: user.name,
         text: message.text,
         createdAt: message.created_at
       });
+    });
+
+    // Handle SOS / Need Help Alert
+    socket.on('trip:sos', async ({ tripId, latitude, longitude, message } = {}) => {
+      try {
+        if (!getAuthorizedTrip(socket, tripId)) {
+          socket.emit('error', { message: 'Unauthorized SOS alert.' });
+          return;
+        }
+
+        let lat = Number.isFinite(Number(latitude)) ? Number(latitude) : null;
+        let lng = Number.isFinite(Number(longitude)) ? Number(longitude) : null;
+
+        if (lat === null || lng === null) {
+          const existing = await redisStore.hget(`trip:${tripId}:locations`, user.id);
+          if (existing && Number.isFinite(Number(existing.latitude)) && Number.isFinite(Number(existing.longitude))) {
+            lat = Number(existing.latitude);
+            lng = Number(existing.longitude);
+          }
+        }
+
+        const cleanMsg = typeof message === 'string' && message.trim()
+          ? message.trim().slice(0, 200)
+          : `${user.name} needs help!`;
+
+        const sosEvent = {
+          id: uuidv4(),
+          trip_id: tripId,
+          user_id: user.id,
+          user_name: user.name,
+          user_image: user.profile_image,
+          event_type: 'SOS_ALERT',
+          latitude: lat,
+          longitude: lng,
+          location_name: lat !== null && lng !== null ? `${lat.toFixed(4)}, ${lng.toFixed(4)}` : 'Location unavailable',
+          metadata: {
+            message: cleanMsg,
+            locationCoords: lat !== null && lng !== null ? { lat, lng } : null
+          },
+          created_at: new Date().toISOString()
+        };
+
+        db.tables.insert('trip_events', sosEvent);
+        io.to(`trip:${tripId}`).emit('trip:event', sosEvent);
+      } catch (err) {
+        console.error('[Socket] trip:sos error:', err.message);
+      }
     });
 
     // Handle Live Location Update
@@ -232,15 +378,16 @@ export function setupSockets(io) {
       }
     });
 
-    // Handle Location Sharing Toggle ON
-    socket.on('location:sharing:start', async ({ tripId }) => {
+    const handleSharingToggle = async (tripId, enabled) => {
       if (!getAuthorizedTrip(socket, tripId)) {
         socket.emit('error', { message: 'Unauthorized location sharing update.' });
         return;
       }
       db.tables.update('trip_members', tm => tm.trip_id === tripId && tm.user_id === user.id, {
-        location_sharing: true,
-        sharing_started_at: new Date().toISOString()
+        location_sharing: enabled,
+        ...(enabled
+          ? { sharing_started_at: new Date().toISOString() }
+          : { sharing_ended_at: new Date().toISOString() })
       });
 
       // Update redis status
@@ -249,57 +396,46 @@ export function setupSockets(io) {
         try { existing = JSON.parse(existing); } catch (e) { existing = null; }
       }
       if (existing && typeof existing === 'object') {
-        existing.locationSharing = true;
+        existing.locationSharing = enabled;
+        existing.status = enabled ? 'MOVING' : 'LOCATION_OFF';
         await redisStore.hset(`trip:${tripId}:locations`, user.id, existing);
       }
 
       const roomName = `trip:${tripId}`;
       io.to(roomName).emit('member:status_changed', {
         userId: user.id,
-        locationSharing: true,
-        status: 'MOVING'
+        locationSharing: enabled,
+        sharingEnabled: enabled,
+        status: enabled ? 'MOVING' : 'LOCATION_OFF'
       });
-    });
+    };
 
-    // Handle Location Sharing Toggle OFF
-    socket.on('location:sharing:stop', async ({ tripId }) => {
-      if (!getAuthorizedTrip(socket, tripId)) {
-        socket.emit('error', { message: 'Unauthorized location sharing update.' });
-        return;
-      }
-      db.tables.update('trip_members', tm => tm.trip_id === tripId && tm.user_id === user.id, {
-        location_sharing: false,
-        sharing_ended_at: new Date().toISOString()
-      });
-
-      // Update redis status
-      let existing = await redisStore.hget(`trip:${tripId}:locations`, user.id);
-      if (typeof existing === 'string') {
-        try { existing = JSON.parse(existing); } catch (e) { existing = null; }
-      }
-      if (existing && typeof existing === 'object') {
-        existing.locationSharing = false;
-        existing.status = 'LOCATION_OFF';
-        await redisStore.hset(`trip:${tripId}:locations`, user.id, existing);
-      }
-
-      const roomName = `trip:${tripId}`;
-      io.to(roomName).emit('member:status_changed', {
-        userId: user.id,
-        locationSharing: false,
-        status: 'LOCATION_OFF'
-      });
-    });
+    // Handle Location Sharing Toggle ON / OFF & unified event
+    socket.on('location:sharing:start', ({ tripId } = {}) => handleSharingToggle(tripId, true));
+    socket.on('location:sharing:stop', ({ tripId } = {}) => handleSharingToggle(tripId, false));
+    socket.on('location:sharing', ({ tripId, sharingEnabled } = {}) => handleSharingToggle(tripId, Boolean(sharingEnabled)));
 
     // Disconnect handler
     socket.on('disconnect', () => {
       console.log(`[Socket] User disconnected: ${user.name} (${user.id})`);
       if (socket.currentTripId) {
-        const roomName = `trip:${socket.currentTripId}`;
-        socket.to(roomName).emit('member:status_changed', {
+        const tripId = socket.currentTripId;
+        const roomName = `trip:${tripId}`;
+        const { onlineUserIds, becameOffline } = removeTripPresence(tripId, user.id, socket.id);
+
+        io.to(roomName).emit('trip:presence', {
+          tripId,
+          onlineUserIds,
           userId: user.id,
-          status: 'OFFLINE'
+          isOnline: !becameOffline
         });
+
+        if (becameOffline) {
+          socket.to(roomName).emit('member:status_changed', {
+            userId: user.id,
+            status: 'OFFLINE'
+          });
+        }
       }
     });
   });

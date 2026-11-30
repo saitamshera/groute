@@ -2,14 +2,14 @@
 
 GroupRoute is a production-grade full-stack platform for group road trips and convoy navigation. It transforms raw mobile GPS telemetry into real-time group travel intelligence:
 
-- 🚗 **Live Convoy Tracking**: Real-time multi-member location sharing on interactive Google Maps / Vector Map.
+- 🚗 **Live Convoy Tracking**: Real-time multi-member location sharing on an interactive **Leaflet** map with OpenStreetMap tiles.
 - 🛑 **Intelligent Stop Detection**: Automatically detects stationary stops, reverse-geocodes the exact location name (e.g. *Murthal*), tracks stop duration, and records completed stop history.
 - 📍 **Active Group Centroid**: Dynamically calculates the true geographic center of active travelers.
 - ⚠ **Group Split & Fall-Behind Alerts**: Warns when a traveler falls behind or separates from the convoy (e.g. `Karan is 7.8 km behind the group`).
 - 🟢 **Automatic Rejoin Detection**: Detects when a separated traveler catches up and returns within group radius without false GPS flapping.
-- ⏱ **Clustered Group ETA & Individual ETAs**: Calculates individual destination ETAs and true whole-group arrival times.
-- 📜 **Live Trip Timeline**: Chronological real-time travel feed of stops, separation alerts, and progress.
-- 🎮 **Developer Simulation Mode**: Multi-agent interactive simulator (5 travelers on Delhi $\rightarrow$ Manali highway) to demonstrate all algorithms with zero physical devices.
+- ⏱ **Clustered Group ETA & Individual ETAs**: Calculates road-polyline remaining distance, rolling smoothed speed, individual arrival timestamps (`etaAt`), and 80th-percentile whole-group arrival times.
+- 📜 **Live Trip Timeline**: Chronological real-time travel feed of stops, separation alerts, SOS alerts, and progress.
+- 🎮 **Developer Simulation Mode**: Multi-agent interactive simulator (5 travelers on Delhi $\rightarrow$ Manali highway) gated by `DEMO_MODE=true` / `VITE_DEMO_MODE=true`.
 
 ---
 
@@ -41,15 +41,15 @@ Node.js + Express Backend
 └──────┬────────────────────┬─────┘
        │                    │
        ▼                    ▼
-Redis Real-Time State   PostgreSQL + PostGIS
-(trip:tripId:locations) (Trips, Stops, Events)
+Redis Real-Time State        MongoDB
+(trip:tripId:locations)  (Trips, Stops, Events)
        │                    │
        └────────┬───────────┘
                 ▼
       Socket.IO Broadcast
                 │
                 ▼
-     Live Google Maps Client
+     Live Leaflet Map Client
 ```
 
 ---
@@ -99,11 +99,11 @@ $$\text{Lat}_c = \frac{1}{N}\sum_{i=1}^N \text{lat}_i, \quad \text{Lng}_c = \fra
 
 ## 3. Technology Stack
 
-- **Frontend**: React 18, Vite, Tailwind CSS, Lucide Icons, React Router v6, Zustand, Socket.IO Client, `@react-google-maps/api`.
+- **Frontend**: React 18, Vite, Tailwind CSS, Lucide Icons, React Router v6, Zustand, Socket.IO Client, **Leaflet** (`react-leaflet`).
 - **Backend**: Node.js (ES Modules), Express.js, Socket.IO, Zod validation, JWT, bcryptjs.
-- **Real-Time Cache**: Redis (with automatic in-memory high-speed cache fallback for zero-setup execution).
-- **Database**: PostgreSQL with PostGIS schema migrations + robust local embedded store fallback.
-- **Maps**: Google Maps JavaScript API + High-fidelity Interactive SVG Vector Map Visualizer.
+- **Real-Time Cache**: Redis (`ioredis`, with automatic in-memory fallback for zero-setup execution).
+- **Database**: **MongoDB** (with automatic local embedded persistence fallback when `MONGODB_URI` is not set).
+- **Routing & Geocoding**: **Geoapify** (optional API key) + **OSRM** (`router.project-osrm.org`) road-route fallback.
 
 ---
 
@@ -125,22 +125,29 @@ npm run install:all
 ```env
 PORT=5000
 NODE_ENV=development
+DEMO_MODE=false
 CLIENT_URL=http://localhost:5173
 JWT_SECRET=replace-with-a-long-random-secret
-DATABASE_URL=postgresql://postgres:postgres@localhost:5432/grouproute
+MONGODB_URI=mongodb://localhost:27017/grouproute
 REDIS_URL=redis://localhost:6379
-GOOGLE_MAPS_API_KEY=
-USE_LOCAL_STORAGE_FALLBACK=true
+GEOAPIFY_API_KEY=
 STOP_DETECTION_TIME_MS=20000
+LONG_STOP_THRESHOLD_MS=600000
 SPLIT_DISTANCE_KM=5.0
+SPLIT_DETECTION_TIME_MS=20000
 REJOIN_DISTANCE_KM=2.0
+REJOIN_DETECTION_TIME_MS=20000
+ARRIVAL_RADIUS_KM=0.5
 ```
 
 **Frontend (`frontend/.env`)**:
 ```env
 VITE_API_URL=http://localhost:5000
-VITE_GOOGLE_MAPS_API_KEY=
+VITE_SOCKET_URL=http://localhost:5000
+VITE_DEMO_MODE=false
 ```
+
+> **Note on `DEMO_MODE` / `VITE_DEMO_MODE`**: Set both to `true` to enable the built-in multi-agent highway simulator and demo waypoint/POI fallbacks during local demonstrations. Keep `false` in production.
 
 ### 3. Run the Application
 ```bash
