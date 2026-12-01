@@ -123,7 +123,7 @@ export function GroupDetails() {
       {/* Mobile Collapsible QR Share Card */}
       {showMobileQr && (
         <div className="lg:hidden bg-white p-4 rounded-2xl border border-[#E8EAED]">
-          <InviteShareCard inviteCode={group.invite_code} />
+          <InviteShareCard inviteCode={group.invite_code} groupName={group.name} />
         </div>
       )}
 
@@ -264,7 +264,7 @@ export function GroupDetails() {
                 Share this join code, invite link, or QR code so friends can join immediately on their phones.
               </p>
             </div>
-            <InviteShareCard inviteCode={group.invite_code} />
+            <InviteShareCard inviteCode={group.invite_code} groupName={group.name} />
           </div>
         </div>
       </div>

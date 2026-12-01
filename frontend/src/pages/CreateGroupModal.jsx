@@ -102,7 +102,7 @@ export function CreateGroupModal({ isOpen, onClose, onGroupCreated }) {
             </p>
 
             <div className="mb-5">
-              <InviteShareCard inviteCode={createdGroup.invite_code} />
+              <InviteShareCard inviteCode={createdGroup.invite_code} groupName={createdGroup.name} />
             </div>
 
             <button
