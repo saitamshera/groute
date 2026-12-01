@@ -87,8 +87,10 @@ export function RoutePreviewMap({
         scrollWheelZoom={interactive}
         doubleClickZoom={interactive}
         touchZoom={interactive}
-        zoomSnap={0.25}
-        zoomDelta={0.5}
+        zoomSnap={0.5}
+        zoomDelta={2}
+        wheelPxPerZoomLevel={35}
+        wheelDebounceTime={30}
       >
         <TileLayer
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { Compass, Lock, Mail, User, ArrowRight, Clock, WifiOff, QrCode } from 'lucide-react';
 import useAuthStore from '../store/authStore.js';
 
@@ -10,13 +10,18 @@ export function Register() {
   const [localError, setLocalError] = useState('');
   const { register, isLoading, error } = useAuthStore();
   const navigate = useNavigate();
+  const location = useLocation();
+  const fromLocation = location.state?.from;
+  const redirectTo = fromLocation?.pathname
+    ? `${fromLocation.pathname}${fromLocation.search || ''}`
+    : '/dashboard';
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setLocalError('');
     try {
       await register(name, email, password);
-      navigate('/dashboard');
+      navigate(redirectTo, { replace: true });
     } catch (err) {
       setLocalError(err.message || 'Registration failed.');
     }
@@ -157,7 +162,7 @@ export function Register() {
 
             <div className="mt-5 text-center text-xs text-[#5F6368]">
               Already have an account?{' '}
-              <Link to="/login" className="text-[#1A73E8] font-medium hover:underline">
+              <Link to="/login" state={location.state} className="text-[#1A73E8] font-medium hover:underline">
                 Sign in
               </Link>
             </div>

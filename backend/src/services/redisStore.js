@@ -18,10 +18,8 @@ export async function initRedis() {
         retryStrategy: () => null // don't loop forever if down
       });
 
-      redisClient.on('error', (err) => {
-        if (!isRedisConnected) {
-          console.warn('[Redis] External Redis not reachable. Using in-memory high-speed cache.');
-        }
+      redisClient.on('error', () => {
+        // Avoid duplicate connect-error noise; failure is handled cleanly in catch below
       });
 
       await redisClient.connect();
@@ -31,6 +29,12 @@ export async function initRedis() {
     } catch (err) {
       console.warn('[Redis] Connection failed. Using in-memory high-speed cache.');
       isRedisConnected = false;
+      if (redisClient) {
+        try {
+          redisClient.disconnect();
+        } catch {}
+        redisClient = null;
+      }
     }
   } else {
     console.log('[Redis] No REDIS_URL provided. Using in-memory high-speed cache.');
@@ -53,12 +57,18 @@ export const redisStore = {
 
   // Hash Get
   async hget(key, field) {
+    let raw = null;
     if (isRedisConnected && redisClient) {
-      const res = await redisClient.hget(key, field);
-      return res;
+      raw = await redisClient.hget(key, field);
+    } else if (memoryHashes.has(key)) {
+      raw = memoryHashes.get(key).get(field) || null;
     }
-    if (!memoryHashes.has(key)) return null;
-    return memoryHashes.get(key).get(field) || null;
+    if (!raw || typeof raw !== 'string') return raw;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return raw;
+    }
   },
 
   // Hash Get All

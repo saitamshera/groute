@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { MapContainer, TileLayer, Marker, useMapEvents, useMap } from 'react-leaflet';
 import L from 'leaflet';
-import { X, MapPin, Check, Loader2 } from 'lucide-react';
+import { X, MapPin, Check, Loader2, LocateFixed } from 'lucide-react';
+import { formatReverseGeocodeAddress } from '../common/LocationInput.jsx';
 
 delete L.Icon.Default.prototype._getIconUrl;
 L.Icon.Default.mergeOptions({
@@ -10,14 +11,20 @@ L.Icon.Default.mergeOptions({
   shadowUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
 });
 
-function MapResizeHandler() {
+function MapResizeHandler({ defaultLocation, mapRef }) {
   const map = useMap();
   useEffect(() => {
+    if (mapRef) mapRef.current = map;
     const t = setTimeout(() => {
       map.invalidateSize({ animate: false });
+      const lat = Number(defaultLocation?.lat);
+      const lng = Number(defaultLocation?.lng);
+      if (Number.isFinite(lat) && Number.isFinite(lng) && (lat !== 0 || lng !== 0)) {
+        map.setView([lat, lng], 14, { animate: false });
+      }
     }, 80);
     return () => clearTimeout(t);
-  }, [map]);
+  }, [map, defaultLocation?.lat, defaultLocation?.lng, mapRef]);
   return null;
 }
 
@@ -31,11 +38,7 @@ function MapClickHandler({ setPosition, setAddress, setIsGeocoding }) {
       fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`)
         .then(res => res.json())
         .then(data => {
-          if (data && data.display_name) {
-            setAddress(data.display_name);
-          } else {
-            setAddress('Pinned location');
-          }
+          setAddress(data ? formatReverseGeocodeAddress(data) : 'Pinned location');
         })
         .catch(() => {
           setAddress('Pinned location');
@@ -50,11 +53,13 @@ export default function LocationPickerModal({ isOpen, onClose, onLocationSelecte
   const [position, setPosition] = useState(null);
   const [address, setAddress] = useState('');
   const [isGeocoding, setIsGeocoding] = useState(false);
+  const [isLocating, setIsLocating] = useState(false);
+  const mapRef = useRef(null);
 
   useEffect(() => {
     if (isOpen) {
       if (defaultLocation && defaultLocation.lat && defaultLocation.lng) {
-        setPosition([defaultLocation.lat, defaultLocation.lng]);
+        setPosition([Number(defaultLocation.lat), Number(defaultLocation.lng)]);
         setAddress(defaultLocation.address || '');
       } else {
         setPosition(null);
@@ -64,6 +69,36 @@ export default function LocationPickerModal({ isOpen, onClose, onLocationSelecte
   }, [isOpen, defaultLocation]);
 
   if (!isOpen) return null;
+
+  const handleUseMyLocation = () => {
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) return;
+    setIsLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = Number(pos.coords.latitude);
+        const lng = Number(pos.coords.longitude);
+        setPosition([lat, lng]);
+        if (mapRef.current) {
+          mapRef.current.flyTo([lat, lng], 15, { animate: true, duration: 0.6 });
+        }
+        setIsGeocoding(true);
+        try {
+          const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`);
+          const data = await res.json();
+          setAddress(data ? formatReverseGeocodeAddress(data) : 'Current Location');
+        } catch {
+          setAddress('Current Location');
+        } finally {
+          setIsGeocoding(false);
+          setIsLocating(false);
+        }
+      },
+      () => {
+        setIsLocating(false);
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  };
 
   const handleConfirm = () => {
     if (position) {
@@ -99,15 +134,25 @@ export default function LocationPickerModal({ isOpen, onClose, onLocationSelecte
 
         {/* Map Container */}
         <div className="flex-1 relative w-full bg-[#F8F9FA]">
+          <button
+            type="button"
+            onClick={handleUseMyLocation}
+            disabled={isLocating}
+            className="absolute top-3 right-3 z-[1000] flex items-center gap-1.5 h-9 px-3 rounded-full bg-white hover:bg-[#F8F9FA] text-[#1A73E8] text-xs font-medium shadow-gmap border border-[#E8EAED] transition-colors disabled:opacity-60"
+          >
+            {isLocating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <LocateFixed className="w-3.5 h-3.5" />}
+            <span>Use My Location</span>
+          </button>
+
           <MapContainer
             center={position || [22.0, 79.0]}
-            zoom={position ? 15 : 5}
+            zoom={position ? 14 : 5}
             style={{ width: '100%', height: '100%' }}
             zoomControl={true}
-            zoomSnap={0.25}
-            zoomDelta={0.5}
-            wheelPxPerZoomLevel={120}
-            wheelDebounceTime={60}
+            zoomSnap={0.5}
+            zoomDelta={2}
+            wheelPxPerZoomLevel={35}
+            wheelDebounceTime={30}
             inertia={true}
             inertiaDeceleration={3000}
           >
@@ -116,7 +161,10 @@ export default function LocationPickerModal({ isOpen, onClose, onLocationSelecte
               attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
               maxZoom={19}
             />
-            <MapResizeHandler />
+            <MapResizeHandler
+              defaultLocation={defaultLocation}
+              mapRef={mapRef}
+            />
             <MapClickHandler
               setPosition={setPosition}
               setAddress={setAddress}

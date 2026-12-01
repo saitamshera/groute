@@ -77,6 +77,13 @@ function getEventVisuals(event) {
         title: `SOS · ${event.user_name || 'Traveler'}`,
         description: event.metadata?.message || 'Requested immediate assistance.'
       };
+    case 'STATUS_PING':
+      return {
+        icon: <Navigation className="w-3.5 h-3.5 text-[#1A73E8]" strokeWidth={1.75} />,
+        badgeBg: 'bg-[#E8F0FE] text-[#1A73E8]',
+        title: `${event.user_name || 'Traveler'} · ${event.metadata?.label || 'Status Ping'}`,
+        description: event.metadata?.message || 'Shared a quick convoy status update.'
+      };
     case 'ALL_MEMBERS_ARRIVED':
     case 'ALL_ARRIVED':
     case 'TRIP_COMPLETED':
@@ -98,6 +105,7 @@ function getEventVisuals(event) {
 
 const TimelineRow = React.memo(function TimelineRow({ event, onEventClick }) {
   const visuals = getEventVisuals(event);
+
   return (
     <button
       type="button"
@@ -168,6 +176,12 @@ export function TripTimeline() {
     [stops, focusStop, focusMember]
   );
 
+  const [visibleLimit, setVisibleLimit] = useState(80);
+  const visibleEvents = useMemo(
+    () => filteredEvents.slice(0, visibleLimit),
+    [filteredEvents, visibleLimit]
+  );
+
   return (
     <div className="flex flex-col h-full overflow-hidden bg-white">
       {/* Filter Header */}
@@ -222,13 +236,26 @@ export function TripTimeline() {
             </p>
           </div>
         ) : (
-          filteredEvents.map((event, idx) => (
-            <TimelineRow
-              key={event.id || idx}
-              event={event}
-              onEventClick={handleEventClick}
-            />
-          ))
+          <>
+            {visibleEvents.map((event, idx) => (
+              <TimelineRow
+                key={event.id || idx}
+                event={event}
+                onEventClick={handleEventClick}
+              />
+            ))}
+            {filteredEvents.length > visibleLimit && (
+              <div className="p-3 text-center">
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((n) => n + 80)}
+                  className="px-4 py-1.5 rounded-full text-xs font-medium text-[#1A73E8] hover:bg-[#E8F0FE] transition-colors"
+                >
+                  Show earlier events ({filteredEvents.length - visibleLimit} more)
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

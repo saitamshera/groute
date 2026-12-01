@@ -16,6 +16,91 @@ const isDemoModeEnabled = () => process.env.DEMO_MODE === 'true';
 // In-memory presence map: tripId -> Map<userId, Set<socketId>>
 const tripOnlineUsers = new Map();
 
+export function kickUserFromGroupTrips(io, groupId, userId) {
+  if (!groupId || !userId) return;
+  const groupTrips = db.tables.get('trips').filter(t => t.group_id === groupId);
+  for (const trip of groupTrips) {
+    const usersMap = tripOnlineUsers.get(trip.id);
+    if (!usersMap || !usersMap.has(userId)) continue;
+
+    const socketIds = Array.from(usersMap.get(userId));
+    usersMap.delete(userId);
+    if (usersMap.size === 0) {
+      tripOnlineUsers.delete(trip.id);
+    }
+
+    const roomName = `trip:${trip.id}`;
+    const onlineUserIds = getTripOnlineUserIds(trip.id);
+
+    for (const sid of socketIds) {
+      const targetSocket = io?.sockets?.sockets?.get(sid) || io?._socketsById?.get(sid);
+      if (targetSocket) {
+        targetSocket.leave(roomName);
+        if (targetSocket.currentTripId === trip.id) {
+          targetSocket.currentTripId = null;
+        }
+        targetSocket.emit('trip:kicked', {
+          groupId,
+          tripId: trip.id,
+          message: 'You were removed from this group.'
+        });
+      }
+    }
+
+    if (io) {
+      io.to(roomName).emit('trip:presence', {
+        tripId: trip.id,
+        onlineUserIds,
+        userId,
+        isOnline: false
+      });
+    }
+  }
+}
+
+export function clearTripPresence(tripId) {
+  if (tripId) {
+    tripOnlineUsers.delete(tripId);
+  }
+}
+
+export function getSocketMemoryStats() {
+  return {
+    activeTripRooms: tripOnlineUsers.size,
+    totalTrackedSockets: Array.from(tripOnlineUsers.values()).reduce(
+      (sum, usersMap) => sum + Array.from(usersMap.values()).reduce((s, set) => s + set.size, 0),
+      0
+    )
+  };
+}
+
+function createTokenBucketLimiter() {
+  const buckets = new Map();
+  return {
+    consume(key, capacity, refillIntervalMs) {
+      const now = Date.now();
+      let bucket = buckets.get(key);
+      if (!bucket) {
+        bucket = { tokens: capacity, lastRefill: now };
+        buckets.set(key, bucket);
+      } else {
+        const elapsed = now - bucket.lastRefill;
+        const refill = (elapsed / refillIntervalMs) * capacity;
+        bucket.tokens = Math.min(capacity, bucket.tokens + refill);
+        bucket.lastRefill = now;
+      }
+      if (bucket.tokens < 1) {
+        return false;
+      }
+      bucket.tokens -= 1;
+      return true;
+    },
+    clear() {
+      buckets.clear();
+    }
+  };
+}
+
 function getTripOnlineUserIds(tripId) {
   const usersMap = tripOnlineUsers.get(tripId);
   return usersMap ? Array.from(usersMap.keys()) : [];
@@ -75,9 +160,9 @@ function getAuthorizedTrip(socket, tripId) {
 }
 
 export function setupSockets(io) {
-  // Authentication Middleware for Socket.IO
+  // Authentication Middleware for Socket.IO (strictly handshake.auth.token; never query string)
   io.use((socket, next) => {
-    const token = socket.handshake.auth.token || socket.handshake.query.token;
+    const token = socket.handshake?.auth?.token;
 
     if (!token) {
       return next(new Error('Authentication error: Token required'));
@@ -104,6 +189,7 @@ export function setupSockets(io) {
 
   io.on('connection', (socket) => {
     const user = socket.user;
+    const rateLimiter = createTokenBucketLimiter();
     console.log(`[Socket] User connected: ${user.name} (${user.id})`);
 
     const handleJoinTrip = async ({ tripId } = {}) => {
@@ -220,9 +306,18 @@ export function setupSockets(io) {
     socket.on('leave_trip', handleLeaveTrip);
     socket.on('trip:leave', handleLeaveTrip);
 
-    socket.on('chat:send', ({ tripId, text, clientTempId }) => {
+    const handleChatSend = ({ tripId, text, clientTempId } = {}) => {
+      if (!rateLimiter.consume('chat', 2, 1000)) {
+        socket.emit('error', { message: 'Chat rate limit exceeded. Please slow down.' });
+        return;
+      }
       const cleanText = typeof text === 'string' ? text.trim() : '';
-      if (!tripId || !getAuthorizedTrip(socket, tripId) || !cleanText) return;
+      if (!tripId || !getAuthorizedTrip(socket, tripId) || !cleanText) {
+        if (tripId && !getAuthorizedTrip(socket, tripId)) {
+          socket.emit('error', { message: 'Unauthorized chat message.' });
+        }
+        return;
+      }
 
       const message = {
         id: `${socket.id}-${Date.now()}`,
@@ -242,18 +337,73 @@ export function setupSockets(io) {
         text: message.text,
         createdAt: message.created_at
       });
+    };
+
+    socket.on('chat:send', handleChatSend);
+    socket.on('trip:chat', handleChatSend);
+
+    // Handle 1-tap quick convoy status pings
+    const STATUS_PING_LABELS = {
+      PIT_STOP: 'Pit Stop',
+      LOW_FUEL: 'Low Fuel',
+      TRAFFIC: 'Traffic Ahead',
+      ALL_CLEAR: 'All Clear'
+    };
+    socket.on('trip:status_ping', ({ tripId, statusType } = {}) => {
+      if (!rateLimiter.consume('status_ping', 1, 3000)) {
+        socket.emit('error', { message: 'Please wait a moment before sending another status ping.' });
+        return;
+      }
+      if (!tripId || !getAuthorizedTrip(socket, tripId)) {
+        socket.emit('error', { message: 'Unauthorized status ping.' });
+        return;
+      }
+      const label = STATUS_PING_LABELS[statusType];
+      if (!label) {
+        socket.emit('error', { message: 'Invalid status ping type.' });
+        return;
+      }
+
+      const pingEvent = {
+        id: uuidv4(),
+        trip_id: tripId,
+        user_id: user.id,
+        user_name: user.name,
+        user_image: user.profile_image,
+        event_type: 'STATUS_PING',
+        metadata: {
+          statusType,
+          label,
+          message: `${user.name}: ${label}`
+        },
+        created_at: new Date().toISOString()
+      };
+      db.tables.insert('trip_events', pingEvent);
+      io.to(`trip:${tripId}`).emit('trip:event', pingEvent);
     });
 
     // Handle SOS / Need Help Alert
     socket.on('trip:sos', async ({ tripId, latitude, longitude, message } = {}) => {
       try {
+        if (!rateLimiter.consume('sos', 1, 10000)) {
+          socket.emit('error', { message: 'SOS rate limit exceeded. Please wait 10 seconds.' });
+          return;
+        }
         if (!getAuthorizedTrip(socket, tripId)) {
           socket.emit('error', { message: 'Unauthorized SOS alert.' });
           return;
         }
 
-        let lat = Number.isFinite(Number(latitude)) ? Number(latitude) : null;
-        let lng = Number.isFinite(Number(longitude)) ? Number(longitude) : null;
+        const hasLat = latitude !== undefined && latitude !== null;
+        const hasLng = longitude !== undefined && longitude !== null;
+        let lat = hasLat ? Number(latitude) : null;
+        let lng = hasLng ? Number(longitude) : null;
+
+        if ((lat !== null && (!Number.isFinite(lat) || lat < -90 || lat > 90)) ||
+            (lng !== null && (!Number.isFinite(lng) || lng < -180 || lng > 180))) {
+          socket.emit('error', { message: 'Invalid SOS coordinates.' });
+          return;
+        }
 
         if (lat === null || lng === null) {
           const existing = await redisStore.hget(`trip:${tripId}:locations`, user.id);
@@ -294,14 +444,28 @@ export function setupSockets(io) {
     // Handle Live Location Update
     socket.on('location:update', async (payload) => {
       try {
+        if (!payload || typeof payload !== 'object') {
+          socket.emit('error', { message: 'Invalid location update.' });
+          return;
+        }
+        if (!rateLimiter.consume('location', 5, 1000)) {
+          socket.emit('error', { message: 'Location update rate limit exceeded.' });
+          return;
+        }
+
         const { tripId, latitude, longitude, accuracy = 10, speed = 0, heading = 0, timestamp = Date.now(), isSimulated = false, simulatedUserId, simulatedUserName, simulatedUserImage } = payload;
+
+        if (latitude === null || latitude === undefined || longitude === null || longitude === undefined) {
+          socket.emit('error', { message: 'Invalid location update.' });
+          return;
+        }
 
         const numericLatitude = Number(latitude);
         const numericLongitude = Number(longitude);
-        const numericAccuracy = Number(accuracy);
-        const numericSpeed = Number(speed);
-        const numericHeading = Number(heading);
-        const numericTimestamp = Number(timestamp);
+        const numericAccuracy = accuracy === null ? NaN : Number(accuracy);
+        const numericSpeed = speed === null ? NaN : Number(speed);
+        const numericHeading = heading === null ? NaN : Number(heading);
+        const numericTimestamp = timestamp === null ? NaN : Number(timestamp);
 
         if (!getAuthorizedTrip(socket, tripId)) {
           socket.emit('error', { message: 'Unauthorized location update.' });
@@ -314,7 +478,10 @@ export function setupSockets(io) {
           !Number.isFinite(numericHeading) || !Number.isFinite(numericTimestamp) ||
           numericLatitude < -90 || numericLatitude > 90 ||
           numericLongitude < -180 || numericLongitude > 180 ||
-          numericAccuracy < 0 || numericSpeed < 0 || numericTimestamp <= 0
+          numericAccuracy < 0 || numericAccuracy > 10000 ||
+          numericSpeed < 0 || numericSpeed > 300 ||
+          numericHeading < 0 || numericHeading > 360 ||
+          numericTimestamp <= 0
         ) {
           socket.emit('error', { message: 'Invalid location update.' });
           return;
@@ -356,6 +523,14 @@ export function setupSockets(io) {
               password_hash: 'sim_hash',
               profile_image: simulatedUserImage || `https://api.dicebear.com/7.x/avataaars/svg?seed=${simulatedUserId}`
             });
+          }
+        }
+
+        // Ignore out-of-order stale GPS updates for live users
+        if (!isSimulated) {
+          const existingLive = await redisStore.hget(`trip:${tripId}:locations`, effectiveUserId);
+          if (existingLive && Number(existingLive.timestamp) > numericTimestamp) {
+            return;
           }
         }
 
@@ -415,8 +590,47 @@ export function setupSockets(io) {
     socket.on('location:sharing:stop', ({ tripId } = {}) => handleSharingToggle(tripId, false));
     socket.on('location:sharing', ({ tripId, sharingEnabled } = {}) => handleSharingToggle(tripId, Boolean(sharingEnabled)));
 
+    // Handle Planned Stop shared from POI card
+    socket.on('trip:planned_stop', ({ tripId, stop } = {}) => {
+      if (!rateLimiter.consume('planned_stop', 3, 5000)) {
+        socket.emit('error', { message: 'Planned stop rate limit exceeded.' });
+        return;
+      }
+      if (!tripId || !getAuthorizedTrip(socket, tripId) || !stop || typeof stop !== 'object') {
+        if (tripId && !getAuthorizedTrip(socket, tripId)) {
+          socket.emit('error', { message: 'Unauthorized planned stop.' });
+        }
+        return;
+      }
+      const lat = Number(stop.latitude ?? stop.lat);
+      const lng = Number(stop.longitude ?? stop.lng);
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+        socket.emit('error', { message: 'Invalid planned stop coordinates.' });
+        return;
+      }
+      const locationName = String(stop.location_name || stop.name || 'Planned Stop').trim().slice(0, 120);
+      if (!locationName) return;
+
+      const plannedRecord = db.tables.insert('stops', {
+        id: typeof stop.id === 'string' && stop.id.length <= 100 ? stop.id : uuidv4(),
+        trip_id: tripId,
+        user_id: user.id,
+        latitude: lat,
+        longitude: lng,
+        location_name: locationName,
+        category: typeof stop.category === 'string' ? stop.category.slice(0, 32) : 'poi',
+        is_planned: true,
+        started_at: stop.started_at || new Date().toISOString(),
+        ended_at: null,
+        duration_seconds: 0
+      });
+
+      io.to(`trip:${tripId}`).emit('trip:planned_stop', { stop: plannedRecord });
+    });
+
     // Disconnect handler
-    socket.on('disconnect', () => {
+    socket.on('disconnect', async () => {
+      rateLimiter.clear();
       console.log(`[Socket] User disconnected: ${user.name} (${user.id})`);
       if (socket.currentTripId) {
         const tripId = socket.currentTripId;
@@ -431,10 +645,16 @@ export function setupSockets(io) {
         });
 
         if (becameOffline) {
-          socket.to(roomName).emit('member:status_changed', {
-            userId: user.id,
-            status: 'OFFLINE'
-          });
+          let existingLoc = null;
+          try {
+            existingLoc = await redisStore.hget(`trip:${tripId}:locations`, user.id);
+          } catch {}
+          if (!existingLoc || existingLoc.status !== 'ARRIVED') {
+            socket.to(roomName).emit('member:status_changed', {
+              userId: user.id,
+              status: 'OFFLINE'
+            });
+          }
         }
       }
     });

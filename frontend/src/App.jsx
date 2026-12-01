@@ -1,5 +1,5 @@
 import React, { useEffect, Suspense, lazy } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import useAuthStore from './store/authStore.js';
 
 import Navbar from './components/common/Navbar.jsx';
@@ -28,6 +28,7 @@ function PageSkeleton() {
 
 function ProtectedRoute({ children }) {
   const { isAuthenticated, isLoading } = useAuthStore();
+  const location = useLocation();
 
   if (isLoading) {
     return (
@@ -38,28 +39,24 @@ function ProtectedRoute({ children }) {
   }
 
   if (!isAuthenticated) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/login" state={{ from: location }} replace />;
   }
 
   return children;
 }
 
-export function App() {
-  const { initAuth } = useAuthStore();
-
-  useEffect(() => {
-    initAuth();
-  }, []);
+function AppShell() {
+  const location = useLocation();
+  const isLiveTripRoute = /^\/trips\/[^/]+$/.test(location.pathname) && location.pathname !== '/trips/new' && location.pathname !== '/trips/history';
 
   return (
-    <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-      <div className="min-h-screen bg-[#f1f3f4] text-[#202124] flex flex-col font-sans relative">
-        {/* Optional Faint Map Texture Background */}
-        <div className="absolute inset-0 z-0 pointer-events-none opacity-[0.03]" style={{ backgroundImage: 'radial-gradient(#202124 1px, transparent 1px)', backgroundSize: '32px 32px' }}></div>
-        
-        <div className="relative z-10 flex flex-col min-h-screen">
-          <Navbar />
-          <main className="flex-1 pb-16 md:pb-0">
+    <div className="min-h-screen bg-[#f1f3f4] text-[#202124] flex flex-col font-sans relative">
+      {/* Optional Faint Map Texture Background */}
+      <div className="absolute inset-0 z-0 pointer-events-none opacity-[0.03]" style={{ backgroundImage: 'radial-gradient(#202124 1px, transparent 1px)', backgroundSize: '32px 32px' }}></div>
+      
+      <div className="relative z-10 flex flex-col min-h-screen">
+        <Navbar />
+        <main className={`flex-1 ${isLiveTripRoute ? 'pb-0' : 'pb-16 md:pb-0'}`}>
           <Suspense fallback={<PageSkeleton />}>
           <Routes>
             {/* Public Routes */}
@@ -121,8 +118,21 @@ export function App() {
           </Routes>
           </Suspense>
         </main>
-        </div>
       </div>
+    </div>
+  );
+}
+
+export function App() {
+  const { initAuth } = useAuthStore();
+
+  useEffect(() => {
+    initAuth();
+  }, []);
+
+  return (
+    <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <AppShell />
     </BrowserRouter>
   );
 }

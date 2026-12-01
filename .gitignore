@@ -1,6 +1,8 @@
-﻿node_modules/
+node_modules/
 .env
 .env.*
+backend/.env
+frontend/.env
 !.env.example
 npm-debug.log*
 .DS_Store
@@ -8,3 +10,4 @@ dist/
 build/
 coverage/
 backend/data/local_db.json
+backend/data/*.tmp

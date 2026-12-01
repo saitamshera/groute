@@ -26,6 +26,8 @@ function getMemberBuffer(tripId, userId) {
       activeStopStartTime: null,
       activeStopLocationName: null,
       activeStopCoords: null,
+      activeStopNearbyPetrol: null,
+      activeStopNearbyHotel: null,
       isLongStopAlerted: false,
       isArrivedEmitted: false,
       arrivedAt: null,
@@ -221,6 +223,7 @@ export const eventEngine = {
               longitude,
               location_name: locationName,
               metadata: {
+                stopId: stopRecord.id,
                 locationName,
                 startedAt: new Date(buffer.activeStopStartTime).toISOString()
               },
@@ -237,8 +240,22 @@ export const eventEngine = {
               
               // Query nearby Petrol Station and Hotel POIs
               const nearbyPOIs = await mapService.searchNearbyPOIs(latitude, longitude, 1200);
-              const nearestPetrol = nearbyPOIs.find(p => p.type === 'petrol') || null;
-              const nearestHotel = nearbyPOIs.find(p => p.type === 'hotel') || null;
+              const nearestPetrolRaw = nearbyPOIs.find(p => p.type === 'petrol' || p.category === 'fuel') || null;
+              const nearestHotelRaw = nearbyPOIs.find(p => p.type === 'hotel' || p.category === 'hotel') || null;
+              const nearestPetrol = nearestPetrolRaw ? { name: nearestPetrolRaw.name, distanceText: nearestPetrolRaw.distanceText } : null;
+              const nearestHotel = nearestHotelRaw ? { name: nearestHotelRaw.name, distanceText: nearestHotelRaw.distanceText } : null;
+
+              buffer.activeStopNearbyPetrol = nearestPetrol;
+              buffer.activeStopNearbyHotel = nearestHotel;
+
+              if (buffer.activeStopId) {
+                db.tables.update('stops', s => s.id === buffer.activeStopId, {
+                  metadata: {
+                    nearbyPetrol: nearestPetrol,
+                    nearbyHotel: nearestHotel
+                  }
+                });
+              }
 
               const durationMins = Math.max(10, Math.round((timestamp - buffer.activeStopStartTime) / 60000));
 
@@ -253,11 +270,12 @@ export const eventEngine = {
                 longitude,
                 location_name: buffer.activeStopLocationName || 'Rest Stop',
                 metadata: {
+                  stopId: buffer.activeStopId,
                   locationName: buffer.activeStopLocationName || 'Rest Stop',
                   durationMinutes: durationMins,
                   startedAt: new Date(buffer.activeStopStartTime).toISOString(),
-                  nearbyPetrol: nearestPetrol ? { name: nearestPetrol.name, distanceText: nearestPetrol.distanceText } : null,
-                  nearbyHotel: nearestHotel ? { name: nearestHotel.name, distanceText: nearestHotel.distanceText } : null,
+                  nearbyPetrol: nearestPetrol,
+                  nearbyHotel: nearestHotel,
                   message: `${userName} has stopped for ${durationMins} min at ${buffer.activeStopLocationName || 'Rest Stop'}`
                 },
                 created_at: new Date().toISOString()
@@ -292,6 +310,7 @@ export const eventEngine = {
             longitude,
             location_name: buffer.activeStopLocationName,
             metadata: {
+              stopId: buffer.activeStopId,
               locationName: buffer.activeStopLocationName,
               durationSeconds,
               durationMinutes,
@@ -307,6 +326,8 @@ export const eventEngine = {
           buffer.activeStopId = null;
           buffer.activeStopStartTime = null;
           buffer.activeStopLocationName = null;
+          buffer.activeStopNearbyPetrol = null;
+          buffer.activeStopNearbyHotel = null;
           buffer.isLongStopAlerted = false;
         }
 
@@ -398,6 +419,8 @@ export const eventEngine = {
       stoppedSince: buffer.activeStopStartTime ? new Date(buffer.activeStopStartTime).toISOString() : null,
       stopDurationSeconds,
       isLongStop: buffer.isLongStopAlerted,
+      nearbyPetrol: buffer.activeStopNearbyPetrol,
+      nearbyHotel: buffer.activeStopNearbyHotel,
       eta: buffer.currentStatus === 'ARRIVED' ? 'Arrived' : individualEta.formattedEta,
       etaAt: buffer.currentStatus === 'ARRIVED' ? null : individualEta.etaAt,
       etaMinutes: buffer.currentStatus === 'ARRIVED' ? 0 : individualEta.totalMinutes,
@@ -558,6 +581,22 @@ export const eventEngine = {
       groupCenter: centroid,
       groupEta,
       events: generatedEvents
+    };
+  },
+
+  clearTripBuffers(tripId) {
+    if (!tripId) return;
+    const prefix = `${tripId}:`;
+    for (const key of memberStateBuffers.keys()) {
+      if (key.startsWith(prefix)) {
+        memberStateBuffers.delete(key);
+      }
+    }
+  },
+
+  getBufferStats() {
+    return {
+      activeMemberBuffers: memberStateBuffers.size
     };
   }
 };

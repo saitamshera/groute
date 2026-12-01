@@ -38,6 +38,50 @@ const initialLocalDb = {
 };
 
 let localDbCache = null;
+let writeTimer = null;
+let writeChain = Promise.resolve();
+let isDirty = false;
+const MAX_LOCATIONS_PER_MEMBER = 500;
+const MAX_TOTAL_LOCATIONS = 5000;
+
+async function writeLocalDbAtomic() {
+  if (!localDbCache || !isDirty) return;
+  isDirty = false;
+  try {
+    const dir = path.dirname(localDbPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    const tmpPath = `${localDbPath}.tmp`;
+    const payload = JSON.stringify(localDbCache, null, 2);
+    await fs.promises.writeFile(tmpPath, payload, 'utf8');
+    await fs.promises.rename(tmpPath, localDbPath);
+  } catch (err) {
+    console.error('[DB] Fallback storage atomic write error:', err.message);
+  }
+}
+
+function saveLocalDb() {
+  if (!localDbCache) return;
+  isDirty = true;
+  if (writeTimer) return;
+  writeTimer = setTimeout(() => {
+    writeTimer = null;
+    writeChain = writeChain.then(() => writeLocalDbAtomic());
+  }, 75);
+  if (typeof writeTimer.unref === 'function') {
+    writeTimer.unref();
+  }
+}
+
+export async function flushLocalDb() {
+  if (writeTimer) {
+    clearTimeout(writeTimer);
+    writeTimer = null;
+  }
+  writeChain = writeChain.then(() => writeLocalDbAtomic());
+  return writeChain;
+}
 
 function loadLocalDb() {
   if (localDbCache) return localDbCache;
@@ -60,14 +104,16 @@ function loadLocalDb() {
   return localDbCache;
 }
 
-function saveLocalDb() {
+function saveLocalDbSync() {
   if (!localDbCache) return;
   try {
     const dir = path.dirname(localDbPath);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    fs.writeFileSync(localDbPath, JSON.stringify(localDbCache, null, 2));
+    const tmpPath = `${localDbPath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(localDbCache, null, 2));
+    fs.renameSync(tmpPath, localDbPath);
   } catch (err) {
     console.error('[DB] Fallback storage write error:', err.message);
   }
@@ -116,21 +162,25 @@ export async function initDb() {
         });
       }
 
-      // If MongoDB was empty but local file had data, seed MongoDB from localDb
+      // If MongoDB was empty but local_db.json had data on disk, seed MongoDB from disk
       const userCount = localDbCache.users.length;
-      if (userCount === 0) {
-        const existingLocal = loadLocalDb();
-        let seededAny = false;
-        for (const colName of COLLECTION_NAMES) {
-          const localItems = existingLocal[colName] || [];
-          if (localItems.length > 0) {
-            await mongoDb.collection(colName).insertMany(localItems.map(item => ({ ...item }))).catch(() => {});
-            localDbCache[colName] = [...localItems];
-            seededAny = true;
+      if (userCount === 0 && fs.existsSync(localDbPath)) {
+        try {
+          const existingLocal = JSON.parse(fs.readFileSync(localDbPath, 'utf8'));
+          let seededAny = false;
+          for (const colName of COLLECTION_NAMES) {
+            const localItems = existingLocal[colName] || [];
+            if (localItems.length > 0) {
+              await mongoDb.collection(colName).insertMany(localItems.map(item => ({ ...item }))).catch(() => {});
+              localDbCache[colName] = [...localItems];
+              seededAny = true;
+            }
           }
-        }
-        if (seededAny) {
-          console.log('[DB] Synchronized initial local records into MongoDB.');
+          if (seededAny) {
+            console.log('[DB] Synchronized initial local records into MongoDB.');
+          }
+        } catch (readErr) {
+          console.warn('[DB] Failed to seed MongoDB from local_db.json:', readErr.message);
         }
       }
 
@@ -146,42 +196,44 @@ export async function initDb() {
   }
 
   // ---------------------------------------------------------
-  // ENSURE DEMO USERS EXIST (Rahul and Aman)
+  // ENSURE DEMO USERS EXIST ONLY IN DEV OR DEMO_MODE
   // ---------------------------------------------------------
-  const demoUsers = [
-    { email: 'rahul@example.com', name: 'Rahul' },
-    { email: 'aman@example.com', name: 'Aman' }
-  ];
-  const demoHash = '$2a$10$Gr9SVdJpBMkGJdgmv6/7e.NNfZaS/BuVmO9vGIElCwp6ybjyrA4kW'; // 'password123'
-  
-  let patchedDemos = false;
-  for (const demo of demoUsers) {
-    let u = localDbCache.users.find(x => x.email.toLowerCase() === demo.email);
-    if (!u) {
-      u = {
-        id: uuidv4(),
-        name: demo.name,
-        email: demo.email,
-        password_hash: demoHash,
-        profile_image: `https://api.dicebear.com/7.x/avataaars/svg?seed=${demo.name}&backgroundColor=b6e3f4,c0aede,d1d4f9,ffd5dc,ffdfbf`,
-        created_at: new Date().toISOString()
-      };
-      localDbCache.users.push(u);
-      if (isMongoConnected && mongoDb) {
-        await mongoDb.collection('users').insertOne({ ...u }).catch(() => {});
+  if (process.env.DEMO_MODE === 'true' || process.env.NODE_ENV !== 'production') {
+    const demoUsers = [
+      { email: 'rahul@example.com', name: 'Rahul' },
+      { email: 'aman@example.com', name: 'Aman' }
+    ];
+    const demoHash = '$2a$10$Gr9SVdJpBMkGJdgmv6/7e.NNfZaS/BuVmO9vGIElCwp6ybjyrA4kW'; // 'password123'
+    
+    let patchedDemos = false;
+    for (const demo of demoUsers) {
+      let u = localDbCache.users.find(x => x.email.toLowerCase() === demo.email);
+      if (!u) {
+        u = {
+          id: uuidv4(),
+          name: demo.name,
+          email: demo.email,
+          password_hash: demoHash,
+          profile_image: `https://api.dicebear.com/7.x/avataaars/svg?seed=${demo.name}&backgroundColor=b6e3f4,c0aede,d1d4f9,ffd5dc,ffdfbf`,
+          created_at: new Date().toISOString()
+        };
+        localDbCache.users.push(u);
+        if (isMongoConnected && mongoDb) {
+          await mongoDb.collection('users').insertOne({ ...u }).catch(() => {});
+        }
+        patchedDemos = true;
+      } else if (u.password_hash !== demoHash) {
+        u.password_hash = demoHash;
+        if (isMongoConnected && mongoDb) {
+          await mongoDb.collection('users').updateOne({ id: u.id }, { $set: { password_hash: demoHash } }).catch(() => {});
+        }
+        patchedDemos = true;
       }
-      patchedDemos = true;
-    } else if (u.password_hash !== demoHash) {
-      u.password_hash = demoHash;
-      if (isMongoConnected && mongoDb) {
-        await mongoDb.collection('users').updateOne({ id: u.id }, { $set: { password_hash: demoHash } }).catch(() => {});
-      }
-      patchedDemos = true;
     }
-  }
 
-  if (patchedDemos) {
-    saveLocalDb();
+    if (patchedDemos) {
+      saveLocalDb();
+    }
   }
 }
 
@@ -208,6 +260,27 @@ export const db = {
       };
 
       dbData[tableName].push(newRecord);
+
+      // Cap stored location logs per trip/member and prune stale bloat
+      if (tableName === 'locations') {
+        const tripId = newRecord.trip_id;
+        const userId = newRecord.user_id;
+        let countForMember = 0;
+        let firstIdxForMember = -1;
+        for (let i = 0; i < dbData.locations.length; i++) {
+          if (dbData.locations[i].trip_id === tripId && dbData.locations[i].user_id === userId) {
+            if (firstIdxForMember === -1) firstIdxForMember = i;
+            countForMember++;
+          }
+        }
+        if (countForMember > MAX_LOCATIONS_PER_MEMBER && firstIdxForMember !== -1) {
+          dbData.locations.splice(firstIdxForMember, 1);
+        }
+        if (dbData.locations.length > MAX_TOTAL_LOCATIONS) {
+          dbData.locations = dbData.locations.slice(-MAX_TOTAL_LOCATIONS);
+        }
+      }
+
       saveLocalDb();
 
       // Async write to MongoDB

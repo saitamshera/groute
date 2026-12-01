@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { Compass, Lock, Mail, ArrowRight, Clock, WifiOff, QrCode } from 'lucide-react';
 import useAuthStore from '../store/authStore.js';
 
@@ -9,13 +9,18 @@ export function Login() {
   const [localError, setLocalError] = useState('');
   const { login, isLoading, error } = useAuthStore();
   const navigate = useNavigate();
+  const location = useLocation();
+  const fromLocation = location.state?.from;
+  const redirectTo = fromLocation?.pathname
+    ? `${fromLocation.pathname}${fromLocation.search || ''}`
+    : '/dashboard';
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setLocalError('');
     try {
       await login(email, password);
-      navigate('/dashboard');
+      navigate(redirectTo, { replace: true });
     } catch (err) {
       setLocalError(err.message || 'Login failed.');
     }
@@ -27,14 +32,14 @@ export function Login() {
     setLocalError('');
     try {
       await login(demoEmail, demoPass);
-      navigate('/dashboard');
+      navigate(redirectTo, { replace: true });
     } catch (err) {
       try {
         const name = demoEmail.split('@')[0];
         const capitalized = name.charAt(0).toUpperCase() + name.slice(1);
         const { register } = useAuthStore.getState();
         await register(capitalized, demoEmail, demoPass);
-        navigate('/dashboard');
+        navigate(redirectTo, { replace: true });
       } catch {
         setLocalError('Demo login failed: Incorrect password for existing account or registration failed.');
       }
@@ -183,7 +188,7 @@ export function Login() {
 
             <div className="mt-5 text-center text-xs text-[#5F6368]">
               New to GroupRoute?{' '}
-              <Link to="/register" className="text-[#1A73E8] font-medium hover:underline">
+              <Link to="/register" state={location.state} className="text-[#1A73E8] font-medium hover:underline">
                 Create an account
               </Link>
             </div>

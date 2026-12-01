@@ -7,7 +7,7 @@ import { fileURLToPath } from 'url';
 import express from 'express';
 import cors from 'cors';
 import { Server as SocketIOServer } from 'socket.io';
-import { initDb } from './models/db.js';
+import { initDb, flushLocalDb } from './models/db.js';
 import { initRedis } from './services/redisStore.js';
 import { setupSockets } from './sockets/socketHandler.js';
 import apiRoutes from './routes/index.js';
@@ -34,7 +34,7 @@ const allowedOrigins = [...new Set([...configuredOrigins, ...defaultOrigins])];
 const corsOptions = {
   origin: (origin, callback) => {
     if (!origin) return callback(null, true);
-    if (allowedOrigins.includes('*') || allowedOrigins.includes(origin) || allowedOrigins.some(o => origin.startsWith(o))) {
+    if (allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
       return callback(null, true);
     }
     if (process.env.NODE_ENV !== 'production') {
@@ -48,42 +48,70 @@ const corsOptions = {
   allowedHeaders: ['Content-Type', 'Authorization']
 };
 
+function hasUnsafeKeys(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  if (Array.isArray(obj)) {
+    return obj.some(item => hasUnsafeKeys(item));
+  }
+  for (const key of Object.keys(obj)) {
+    if (key.startsWith('$') || key.includes('.') || key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      return true;
+    }
+    if (hasUnsafeKeys(obj[key])) return true;
+  }
+  return false;
+}
+
+app.set('trust proxy', Number(process.env.TRUST_PROXY || 1));
 app.disable('x-powered-by');
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Permissions-Policy', 'geolocation=(self)');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(self)');
   next();
 });
 
 app.use(cors(corsOptions));
 
-// Lightweight built-in gzip/brotli compression for API & static responses > 1KB
+// Lightweight built-in async gzip compression for API & static JSON responses >= 1KB
 app.use((req, res, next) => {
   const acceptEncoding = req.headers['accept-encoding'] || '';
-  const useBr = acceptEncoding.includes('br');
-  const useGzip = !useBr && acceptEncoding.includes('gzip');
-  if (!useBr && !useGzip) return next();
+  if (!acceptEncoding.includes('gzip')) return next();
 
   const origJson = res.json.bind(res);
   res.json = (body) => {
+    if (res.headersSent) return res;
     const jsonStr = JSON.stringify(body);
     if (jsonStr.length < 1024) {
       return origJson(body);
     }
     const buf = Buffer.from(jsonStr, 'utf8');
-    const compressed = useBr ? zlib.brotliCompressSync(buf) : zlib.gzipSync(buf);
-    res.setHeader('Content-Encoding', useBr ? 'br' : 'gzip');
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Vary', 'Accept-Encoding');
-    return res.send(compressed);
+    zlib.gzip(buf, (err, compressed) => {
+      if (res.headersSent) return;
+      if (err) {
+        return origJson(body);
+      }
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.send(compressed);
+    });
+    return res;
   };
   next();
 });
 
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(express.json({ limit: '512kb' }));
+app.use(express.urlencoded({ extended: true, limit: '512kb' }));
+
+// Reject NoSQL operator keys ($) and dot-notation keys in request payloads/queries
+app.use((req, res, next) => {
+  if (hasUnsafeKeys(req.body) || hasUnsafeKeys(req.query)) {
+    return res.status(400).json({ error: 'Invalid characters in request payload.' });
+  }
+  next();
+});
 
 // Request logging middleware
 app.use((req, res, next) => {
@@ -93,14 +121,9 @@ app.use((req, res, next) => {
   next();
 });
 
-// Setup Socket.IO with CORS
+// Setup Socket.IO with shared CORS options (supports LAN phones in dev)
 const io = new SocketIOServer(server, {
-  cors: {
-    origin: allowedOrigins,
-    methods: ['GET', 'POST'],
-    credentials: true,
-    allowedHeaders: ['Content-Type', 'Authorization']
-  }
+  cors: corsOptions
 });
 
 // Attach socket IO handlers
@@ -149,7 +172,8 @@ async function startServer() {
     server.on('error', (err) => {
       if (err.code === 'EADDRINUSE') {
         console.error(`[Server Error] Port ${PORT} is already in use.`);
-        console.error('Please close the process using this port and try again.');
+        console.error(`Free the port on Windows (PowerShell/CMD): netstat -ano | findstr :${PORT}  ->  taskkill /F /PID <PID>`);
+        console.error(`Free the port on macOS/Linux: lsof -ti :${PORT} | xargs kill -9`);
         process.exit(1);
       } else {
         console.error('[Server Error] Unhandled server error:', err);
@@ -177,23 +201,46 @@ async function startServer() {
 }
 
 // Graceful Shutdown Handlers
-const shutdown = () => {
+let isShuttingDown = false;
+const shutdown = async () => {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
   console.log('[Server] Gracefully shutting down...');
+
+  const forceTimer = setTimeout(() => {
+    console.error('[Server] Could not close connections in time, forcefully shutting down');
+    process.exit(1);
+  }, 1500);
+  if (typeof forceTimer.unref === 'function') {
+    forceTimer.unref();
+  }
+
+  try {
+    await flushLocalDb();
+  } catch (err) {
+    console.error('[Server] Failed to flush local DB on shutdown:', err.message);
+  }
+
+  try {
+    io.close();
+  } catch {}
+  if (typeof server.closeIdleConnections === 'function') {
+    server.closeIdleConnections();
+  }
+  if (typeof server.closeAllConnections === 'function') {
+    server.closeAllConnections();
+  }
+
   server.close(() => {
+    clearTimeout(forceTimer);
     console.log('[Server] HTTP/Socket.IO server closed.');
     process.exit(0);
   });
-  
-  // Force close after 10s
-  setTimeout(() => {
-    console.error('[Server] Could not close connections in time, forcefully shutting down');
-    process.exit(1);
-  }, 10000);
 };
 
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
-process.on('SIGUSR2', shutdown); // nodemon restart signal
+process.once('SIGTERM', shutdown);
+process.once('SIGINT', shutdown);
+process.once('SIGUSR2', shutdown); // nodemon restart signal
 
 startServer();
 

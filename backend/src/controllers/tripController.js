@@ -3,39 +3,39 @@ import db from '../models/db.js';
 import redisStore from '../services/redisStore.js';
 import mapService from '../services/mapService.js';
 import eventEngine from '../services/eventEngine.js';
-import { broadcastTripTelemetry } from '../sockets/socketHandler.js';
+import { broadcastTripTelemetry, clearTripPresence } from '../sockets/socketHandler.js';
 import { v4 as uuidv4 } from 'uuid';
 
 export const createTripSchema = z.object({
   body: z.object({
     tripType: z.enum(['solo', 'group']).optional(),
     trip_type: z.enum(['solo', 'group']).optional(),
-    group_id: z.string().optional().nullable(),
-    name: z.string().min(2, 'Trip name must be at least 2 characters'),
-    origin: z.string().min(1, 'Origin is required'),
-    destination: z.string().min(1, 'Destination is required'),
-    origin_lat: z.number(),
-    origin_lng: z.number(),
-    destination_lat: z.number(),
-    destination_lng: z.number(),
-    route_polyline: z.string().optional(),
-    distance: z.string().optional(),
-    estimated_duration: z.string().optional()
+    group_id: z.string().max(100).optional().nullable(),
+    name: z.string().trim().min(2, 'Trip name must be at least 2 characters').max(100, 'Trip name must be at most 100 characters'),
+    origin: z.string().trim().min(1, 'Origin is required').max(200),
+    destination: z.string().trim().min(1, 'Destination is required').max(200),
+    origin_lat: z.number().finite().min(-90).max(90),
+    origin_lng: z.number().finite().min(-180).max(180),
+    destination_lat: z.number().finite().min(-90).max(90),
+    destination_lng: z.number().finite().min(-180).max(180),
+    route_polyline: z.string().max(500000).optional(),
+    distance: z.string().max(50).optional(),
+    estimated_duration: z.string().max(50).optional()
   })
 });
 
 const singleLocationPingSchema = z.object({
-  latitude: z.number().min(-90).max(90).optional(),
-  lat: z.number().min(-90).max(90).optional(),
-  longitude: z.number().min(-180).max(180).optional(),
-  lng: z.number().min(-180).max(180).optional(),
-  accuracy: z.number().optional(),
-  speed: z.number().optional(),
-  heading: z.number().optional(),
-  timestamp: z.union([z.number(), z.string()]).refine(val => {
+  latitude: z.number().finite().min(-90).max(90).optional(),
+  lat: z.number().finite().min(-90).max(90).optional(),
+  longitude: z.number().finite().min(-180).max(180).optional(),
+  lng: z.number().finite().min(-180).max(180).optional(),
+  accuracy: z.number().finite().min(0).max(10000).optional(),
+  speed: z.number().finite().min(0).max(300).optional(),
+  heading: z.number().finite().min(0).max(360).optional(),
+  timestamp: z.union([z.number().finite(), z.string()]).refine(val => {
     const ts = typeof val === 'number' ? val : new Date(val).getTime();
-    return !isNaN(ts) && ts > 0;
-  }, { message: 'Valid positive timestamp required' })
+    return Number.isFinite(ts) && ts > 0 && ts <= Date.now() + 60_000;
+  }, { message: 'Valid non-future timestamp required' })
 }).refine(
   data => (data.latitude !== undefined && data.latitude !== null) || (data.lat !== undefined && data.lat !== null),
   { message: 'Valid latitude is required (-90 to 90)' }
@@ -255,7 +255,14 @@ export const tripController = {
 
       const chatMessages = db.tables.get('chat_messages')
         .filter(message => message.trip_id === tripId)
-        .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+        .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
+        .map(message => ({
+          id: message.id,
+          userId: message.user_id,
+          userName: message.user_name,
+          text: message.text,
+          createdAt: message.created_at
+        }));
 
       return res.json({
         trip,
@@ -284,6 +291,21 @@ export const tripController = {
 
       if (membership.role !== 'OWNER') {
         return res.status(403).json({ error: 'Only the group owner can start the trip.' });
+      }
+
+      if (trip.status === 'ACTIVE') {
+        const existingStartEvent = db.tables.get('trip_events').find(
+          e => e.trip_id === tripId && e.event_type === 'TRIP_STARTED'
+        );
+        return res.json({
+          message: 'Trip is already active',
+          trip,
+          event: existingStartEvent || null
+        });
+      }
+
+      if (trip.status === 'COMPLETED') {
+        return res.status(409).json({ error: 'Completed trips cannot be restarted.' });
       }
 
       const startedAt = new Date().toISOString();
@@ -327,6 +349,18 @@ export const tripController = {
       };
       db.tables.insert('trip_events', startEvent);
 
+      const io = req.app?.get?.('io');
+      if (io) {
+        const roomName = `trip:${tripId}`;
+        io.to(roomName).emit('trip:status_changed', {
+          tripId,
+          status: updatedTrip.status,
+          trip: updatedTrip,
+          event: startEvent
+        });
+        io.to(roomName).emit('trip:event', startEvent);
+      }
+
       return res.json({
         message: 'Trip started successfully',
         trip: updatedTrip,
@@ -349,6 +383,17 @@ export const tripController = {
 
       if (membership.role !== 'OWNER') {
         return res.status(403).json({ error: 'Only the group owner can complete the trip.' });
+      }
+
+      if (trip.status === 'COMPLETED') {
+        const existingEndEvent = db.tables.get('trip_events').find(
+          e => e.trip_id === tripId && e.event_type === 'TRIP_COMPLETED'
+        );
+        return res.json({
+          message: 'Trip is already completed',
+          trip,
+          event: existingEndEvent || null
+        });
       }
 
       const endedAt = new Date().toISOString();
@@ -384,6 +429,21 @@ export const tripController = {
       };
       db.tables.insert('trip_events', endEvent);
       db.tables.delete('chat_messages', message => message.trip_id === tripId);
+      eventEngine.clearTripBuffers(tripId);
+      clearTripPresence(tripId);
+      await redisStore.clearTrip(tripId);
+
+      const io = req.app?.get?.('io');
+      if (io) {
+        const roomName = `trip:${tripId}`;
+        io.to(roomName).emit('trip:status_changed', {
+          tripId,
+          status: updatedTrip.status,
+          trip: updatedTrip,
+          event: endEvent
+        });
+        io.to(roomName).emit('trip:event', endEvent);
+      }
 
       return res.json({
         message: 'Trip completed successfully',
@@ -401,16 +461,12 @@ export const tripController = {
       const { tripId, userId } = req.params;
       const { route_polyline } = req.body;
 
-      const trip = db.tables.get('trips').find(t => t.id === tripId);
-      if (!trip) {
-        return res.status(404).json({ error: 'Trip not found.' });
+      const auth = authorizeTripAccess(tripId, req.user.id);
+      if (auth.errorStatus) {
+        return res.status(auth.errorStatus).json({ error: auth.errorMessage });
       }
-
-      // Check permissions: Only the user or the trip owner can update it
-      const membership = db.tables.get('group_members').find(
-        m => m.group_id === trip.group_id && m.user_id === req.user.id
-      );
-      if (!membership || (membership.role !== 'OWNER' && req.user.id !== userId)) {
+      const { membership } = auth;
+      if (membership.role !== 'OWNER' && req.user.id !== userId) {
         return res.status(403).json({ error: 'Permission denied.' });
       }
 
@@ -643,36 +699,65 @@ export const tripController = {
         const lng = ping.longitude !== undefined ? Number(ping.longitude) : Number(ping.lng);
         const rawTs = ping.timestamp;
 
-        if (isNaN(lat) || lat < -90 || lat > 90) {
+        if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
           return res.status(400).json({ error: `Invalid latitude at index ${i}: must be between -90 and 90.` });
         }
-        if (isNaN(lng) || lng < -180 || lng > 180) {
+        if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
           return res.status(400).json({ error: `Invalid longitude at index ${i}: must be between -180 and 180.` });
         }
 
         const ts = typeof rawTs === 'number' ? rawTs : new Date(rawTs).getTime();
-        if (isNaN(ts) || ts <= 0 || ts > Date.now() + 60_000) {
+        if (!Number.isFinite(ts) || ts <= 0 || ts > Date.now() + 60_000) {
           return res.status(400).json({ error: `Invalid timestamp at index ${i}.` });
+        }
+
+        const accuracy = ping.accuracy !== undefined ? Number(ping.accuracy) : 10;
+        const speed = ping.speed !== undefined ? Number(ping.speed) : 0;
+        const heading = ping.heading !== undefined ? Number(ping.heading) : 0;
+
+        if (!Number.isFinite(accuracy) || accuracy < 0 || accuracy > 10000) {
+          return res.status(400).json({ error: `Invalid accuracy at index ${i}.` });
+        }
+        if (!Number.isFinite(speed) || speed < 0 || speed > 300) {
+          return res.status(400).json({ error: `Invalid speed at index ${i}: must be between 0 and 300 km/h.` });
+        }
+        if (!Number.isFinite(heading) || heading < 0 || heading > 360) {
+          return res.status(400).json({ error: `Invalid heading at index ${i}.` });
         }
 
         normalizedPings.push({
           latitude: lat,
           longitude: lng,
-          accuracy: ping.accuracy !== undefined ? Number(ping.accuracy) : 10,
-          speed: ping.speed !== undefined ? Math.max(0, Number(ping.speed)) : 0,
-          heading: ping.heading !== undefined ? Number(ping.heading) : 0,
+          accuracy,
+          speed,
+          heading,
           timestamp: ts
         });
       }
 
-      // Sort the batch chronologically (ascending by timestamp)
+      // Sort chronologically and deduplicate identical timestamps
       normalizedPings.sort((a, b) => a.timestamp - b.timestamp);
+      const dedupedPings = [];
+      const seenTimestamps = new Set();
+      for (const ping of normalizedPings) {
+        if (!seenTimestamps.has(ping.timestamp)) {
+          seenTimestamps.add(ping.timestamp);
+          dedupedPings.push(ping);
+        }
+      }
 
-      // Replay each ping sequentially through the exact same eventEngine pipeline
+      // Skip pings older than the user's current latest live location so stale offline batches never overwrite newer live GPS
+      const existingLive = await redisStore.hget(`trip:${tripId}:locations`, req.user.id);
+      const existingTs = Number(existingLive?.timestamp || 0);
+      const freshPings = existingTs > 0
+        ? dedupedPings.filter(p => p.timestamp > existingTs)
+        : dedupedPings;
+
+      // Replay each fresh ping sequentially through the exact same eventEngine pipeline
       let finalResult = null;
       const allGeneratedEvents = [];
 
-      for (const ping of normalizedPings) {
+      for (const ping of freshPings) {
         const result = await eventEngine.processLocationUpdate({
           tripId,
           userId: req.user.id,
@@ -697,8 +782,8 @@ export const tripController = {
 
       return res.json({
         success: true,
-        syncedCount: normalizedPings.length,
-        latestLocation: finalResult?.updatedLocation,
+        syncedCount: freshPings.length,
+        latestLocation: finalResult?.updatedLocation || existingLive || null,
         groupCenter: finalResult?.groupCenter,
         groupEta: finalResult?.groupEta,
         events: allGeneratedEvents
@@ -738,9 +823,10 @@ export const tripController = {
               arrivedAt: e.metadata?.arrivedAt || e.created_at
             }));
 
+          const isSolo = t.trip_type === 'solo' || t.tripType === 'solo' || !t.group_id;
           return {
             ...t,
-            group_name: group?.name || 'Group',
+            group_name: isSolo ? 'Solo Trip' : (group?.name || 'Group'),
             distanceKm: parseDistanceKm(t.distance),
             summary: {
               totalStopSeconds,

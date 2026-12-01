@@ -1,6 +1,21 @@
+function containsUnsafeKeys(val) {
+  if (!val || typeof val !== 'object') return false;
+  if (Array.isArray(val)) return val.some(containsUnsafeKeys);
+  for (const key of Object.keys(val)) {
+    if (key.startsWith('$') || key.includes('.') || key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      return true;
+    }
+    if (containsUnsafeKeys(val[key])) return true;
+  }
+  return false;
+}
+
 export function validate(schema) {
   return (req, res, next) => {
     try {
+      if (containsUnsafeKeys(req.body) || containsUnsafeKeys(req.query)) {
+        return res.status(400).json({ error: 'Invalid keys in request payload.' });
+      }
       const parsed = schema.parse({
         body: req.body,
         query: req.query,

@@ -102,7 +102,17 @@ export async function flushQueue(tripId) {
   }
 
   isFlushing = true;
-  const batchToSend = [...queue];
+  // Sort chronologically and deduplicate identical timestamps
+  const sorted = [...queue].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+  const seenTs = new Set();
+  const batchToSend = [];
+  for (const item of sorted) {
+    const ts = item.timestamp || 0;
+    if (!seenTs.has(ts)) {
+      seenTs.add(ts);
+      batchToSend.push(item);
+    }
+  }
 
   try {
     const response = await api.syncLocations(tripId, batchToSend);

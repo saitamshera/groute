@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import QRCode from 'qrcode';
 import { Copy, Check, Link2, Maximize2, X } from 'lucide-react';
+import { copyText } from '../../utils/formatters.js';
 
 export function InviteShareCard({ inviteCode, groupName }) {
   const [qrDataUrl, setQrDataUrl] = useState('');
@@ -57,14 +58,14 @@ export function InviteShareCard({ inviteCode, groupName }) {
   if (!inviteCode) return null;
 
   const handleCopyCode = () => {
-    navigator.clipboard.writeText(inviteCode);
+    copyText(inviteCode);
     setCopiedCode(true);
     setTimeout(() => setCopiedCode(false), 2000);
   };
 
   const handleCopyLink = () => {
     if (!inviteUrl) return;
-    navigator.clipboard.writeText(inviteUrl);
+    copyText(inviteUrl);
     setCopiedLink(true);
     setTimeout(() => setCopiedLink(false), 2000);
   };

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useDeferredValue } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Plus,
@@ -21,6 +21,7 @@ import CreateGroupModal from './CreateGroupModal.jsx';
 import JoinGroupModal from './JoinGroupModal.jsx';
 import RoutePreviewMap from '../components/map/RoutePreviewMap.jsx';
 import MonogramAvatar from '../components/common/MonogramAvatar.jsx';
+import { copyText, getGreeting } from '../utils/formatters.js';
 
 function parsePolylineSafe(str) {
   if (!str || typeof str !== 'string') return [];
@@ -41,6 +42,7 @@ export function Dashboard() {
   const [recentTrips, setRecentTrips] = useState([]);
   const [recommendedTrips, setRecommendedTrips] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [isLoading, setIsLoading] = useState(true);
   const [copiedCodeId, setCopiedCodeId] = useState(null);
 
@@ -104,7 +106,7 @@ export function Dashboard() {
     e.preventDefault();
     e.stopPropagation();
     if (!grp.invite_code) return;
-    navigator.clipboard.writeText(grp.invite_code);
+    copyText(grp.invite_code);
     setCopiedCodeId(grp.id);
     setTimeout(() => setCopiedCodeId(null), 2000);
   };
@@ -120,22 +122,23 @@ export function Dashboard() {
     [groups, activeTrip?.group_id]
   );
 
+  const normalizedQuery = deferredSearchQuery.toLowerCase();
   const filteredGroups = groups.filter((g) =>
-    g.name.toLowerCase().includes(searchQuery.toLowerCase())
+    g.name.toLowerCase().includes(normalizedQuery)
   );
 
   const filteredRecentTrips = recentTrips.filter((t) =>
-    t.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    t.origin?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    t.destination?.toLowerCase().includes(searchQuery.toLowerCase())
+    t.name.toLowerCase().includes(normalizedQuery) ||
+    t.origin?.toLowerCase().includes(normalizedQuery) ||
+    t.destination?.toLowerCase().includes(normalizedQuery)
   );
 
   // Filter out internal test artifacts with missing distance/duration
   const cleanRecommendedTrips = recommendedTrips.filter((rec) => {
     const isTestNoise = /regression|test/i.test(rec.name || '') && (!rec.distance || !rec.estimated_duration);
     if (isTestNoise) return false;
-    if (!searchQuery) return true;
-    const q = searchQuery.toLowerCase();
+    if (!normalizedQuery) return true;
+    const q = normalizedQuery;
     return (
       rec.name?.toLowerCase().includes(q) ||
       rec.origin?.toLowerCase().includes(q) ||
@@ -156,7 +159,7 @@ export function Dashboard() {
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div className="min-w-0">
           <h1 className="font-display text-xl sm:text-2xl font-semibold text-[#202124] truncate">
-            Good afternoon, {user?.name || 'Traveler'}
+            {getGreeting()}, {user?.name || 'Traveler'}
           </h1>
           <p className="text-xs text-[#5F6368] mt-0.5">
             Track live convoys, manage travel groups, and plan group road trips.
@@ -172,7 +175,7 @@ export function Dashboard() {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search trips or groups…"
-              className="w-full bg-transparent text-xs text-[#202124] placeholder-[#80868B] focus:outline-none"
+              className="w-full bg-transparent text-base sm:text-xs text-[#202124] placeholder-[#80868B] focus:outline-none"
             />
             {searchQuery && (
               <button

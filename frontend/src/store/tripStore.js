@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import api from '../services/api.js';
 import { getSocket } from '../services/socket.js';
+import useAuthStore from './authStore.js';
 
 /**
  * Universal Selector: Merges database group members and real-time live reporting travelers
@@ -310,6 +311,8 @@ export const useTripStore = create((set, get) => ({
   mapFocus: null, // { lat, lng, zoom, zoomDelta, fitGroup, follow, force, targetId, timestamp }
   layerVisibility: { route: true, stops: true, members: true, fuel: true, hotel: true, food: true },
   isDrawerOpen: true,
+  isDrawerResizing: false,
+  desktopDrawerOverlapsControls: false,
   activeDrawerTab: 'MEMBERS', // 'MEMBERS' | 'TIMELINE' | 'CHAT'
   bottomSheetHeight: 56,
 
@@ -327,11 +330,19 @@ export const useTripStore = create((set, get) => ({
         api.getTripPOIs ? api.getTripPOIs(tripId).catch(() => ({ pois: [] })) : Promise.resolve({ pois: [] })
       ]);
 
+      const currentUserId = useAuthStore.getState().user?.id;
+      const myMember = currentUserId
+        ? (data.members || []).find(m => m.id === currentUserId)
+        : null;
+
       set({
         trip: data.trip,
         group: data.group,
         isOwner: data.isOwner,
         members: data.members || [],
+        ...(myMember && typeof myMember.location_sharing === 'boolean' && {
+          isSharingLocation: myMember.location_sharing
+        }),
         liveLocations: data.liveLocations || {},
         stops: data.stops || [],
         pois: (poisRes && Array.isArray(poisRes.pois)) ? poisRes.pois : [],
@@ -349,6 +360,67 @@ export const useTripStore = create((set, get) => ({
 
   setTripData: (data) => set(data),
   setRouteCoords: (coords) => set({ routeCoords: coords }),
+
+  applyLocationBatch: (location, allLocations) => {
+    set((state) => {
+      let nextLiveLocations = state.liveLocations;
+      if (allLocations && typeof allLocations === 'object') {
+        nextLiveLocations = { ...allLocations };
+      } else if (location) {
+        const uid = location.userId || location.id;
+        if (uid) {
+          nextLiveLocations = { ...state.liveLocations, [uid]: location };
+        }
+      }
+      if (location) {
+        const uid = location.userId || location.id;
+        if (uid && !allLocations?.[uid]) {
+          nextLiveLocations = { ...nextLiveLocations, [uid]: location };
+        }
+      }
+
+      const newMembers = [...state.members];
+      Object.values(nextLiveLocations || {}).forEach((loc) => {
+        if (!loc || (!loc.userId && !loc.id)) return;
+        const id = loc.userId || loc.id;
+        const idx = newMembers.findIndex((m) => m.id === id);
+        if (idx === -1) {
+          newMembers.push({
+            id,
+            name: loc.userName || 'Traveler',
+            email: '',
+            profile_image: loc.userImage || '',
+            role: 'MEMBER',
+            location_sharing: loc.locationSharing !== false,
+            joined_at: new Date().toISOString()
+          });
+        } else if (loc.userName && !newMembers[idx].name) {
+          newMembers[idx] = {
+            ...newMembers[idx],
+            name: loc.userName,
+            profile_image: loc.userImage || newMembers[idx].profile_image
+          };
+        }
+      });
+
+      const followId = state.followingMemberId;
+      const followLoc = followId ? resolveLiveLocation(nextLiveLocations, newMembers, followId) : null;
+
+      return {
+        liveLocations: nextLiveLocations,
+        members: newMembers,
+        ...(followLoc?.latitude && followLoc?.longitude && {
+          mapFocus: {
+            lat: Number(followLoc.latitude),
+            lng: Number(followLoc.longitude),
+            follow: true,
+            targetId: followId,
+            timestamp: Date.now()
+          }
+        })
+      };
+    });
+  },
 
   setLiveLocations: (locations) => {
     set((state) => {
@@ -524,6 +596,17 @@ export const useTripStore = create((set, get) => ({
           actionLabel: `View ${event.user_name}`,
           timestamp: Date.now()
         };
+      } else if (event.event_type === 'STATUS_PING') {
+        const statusType = event.metadata?.statusType;
+        alert = {
+          type: statusType === 'ALL_CLEAR' ? 'success' : statusType === 'LOW_FUEL' || statusType === 'TRAFFIC' ? 'warning' : 'info',
+          title: event.metadata?.label || 'Convoy Status',
+          message: event.metadata?.message || `${event.user_name || 'Traveler'} shared a status update`,
+          targetUserId: event.user_id,
+          userName: event.user_name,
+          actionLabel: event.user_name ? `Locate ${event.user_name}` : undefined,
+          timestamp: Date.now()
+        };
       }
 
       return {
@@ -547,6 +630,7 @@ export const useTripStore = create((set, get) => ({
     const stopObj = {
       id: `planned-${poi.id}`,
       location_name: poi.name,
+      category: poi.category || 'poi',
       latitude: lat,
       longitude: lng,
       started_at: new Date().toISOString(),
@@ -559,6 +643,10 @@ export const useTripStore = create((set, get) => ({
       selectedPOI: null,
       mapFocus: { lat, lng, zoom: 14, force: true, targetId: stopObj.id, timestamp: Date.now() }
     }));
+    const trip = get().trip;
+    if (trip?.id && trip.status === 'ACTIVE') {
+      getSocket()?.emit('trip:planned_stop', { tripId: trip.id, stop: stopObj });
+    }
   },
 
   updateStop: (stop) => {
@@ -592,14 +680,18 @@ export const useTripStore = create((set, get) => ({
 
   setSelectedMemberId: (id) => set((state) => ({
     selectedMemberId: id,
-    followingMemberId: id ? state.followingMemberId : null
+    followingMemberId: id ? state.followingMemberId : null,
+    ...(id && { selectedPOI: null })
   })),
 
   setFollowingMemberId: (id) => set({ followingMemberId: id }),
 
   setSelectedStop: (stop) => set({ selectedStop: stop }),
 
-  setSelectedPOI: (poi) => set({ selectedPOI: poi }),
+  setSelectedPOI: (poi) => set((state) => ({
+    selectedPOI: poi,
+    ...(poi && { selectedMemberId: null, followingMemberId: null })
+  })),
 
   setPOIs: (pois) => set({ pois: Array.isArray(pois) ? pois : [] }),
 
@@ -676,6 +768,8 @@ export const useTripStore = create((set, get) => ({
 
   setMapInstance: (mapInstance) => set({ mapInstance }),
   setDrawerOpen: (isOpen) => set({ isDrawerOpen: isOpen }),
+  setDrawerResizing: (isResizing) => set({ isDrawerResizing: Boolean(isResizing) }),
+  setDesktopDrawerOverlapsControls: (overlaps) => set({ desktopDrawerOverlapsControls: Boolean(overlaps) }),
   setActiveDrawerTab: (tab) => set({ activeDrawerTab: tab, isDrawerOpen: tab !== null }),
   setBottomSheetHeight: (height) => set({ bottomSheetHeight: height }),
   addChatMessage: (message) => set((state) => {
@@ -720,6 +814,8 @@ export const useTripStore = create((set, get) => ({
   resetTrip: () => set({
     trip: null,
     group: null,
+    isOwner: false,
+    isSharingLocation: true,
     members: [],
     liveLocations: {},
     stops: [],
@@ -727,7 +823,7 @@ export const useTripStore = create((set, get) => ({
     events: [],
     chatMessages: [],
     groupCenter: null,
-    groupEta: { formattedEta: 'Calculating...', totalMinutes: 0 },
+    groupEta: { formattedEta: 'ETA unavailable', totalMinutes: null, etaAt: null, isEstimate: false },
     routeCoords: [],
     selectedMemberId: null,
     followingMemberId: null,
@@ -735,6 +831,7 @@ export const useTripStore = create((set, get) => ({
     selectedPOI: null,
     activeAlert: null,
     mapFocus: null,
+    desktopDrawerOverlapsControls: false,
     isSimulationActive: false,
     offlineQueueCount: 0,
     onlineUserIds: [],

@@ -1,12 +1,29 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate, useSearchParams, useLocation, Link } from 'react-router-dom';
 import { Clock, ArrowRight, ArrowLeft, Route, Check, Plus, UserPlus, ArrowUpDown } from 'lucide-react';
 import api from '../services/api.js';
 import useTripStore from '../store/tripStore.js';
 import CreateGroupModal from './CreateGroupModal.jsx';
 import JoinGroupModal from './JoinGroupModal.jsx';
-import LocationInput from '../components/common/LocationInput.jsx';
+import LocationInput, { formatReverseGeocodeAddress, hasConfirmedCoords } from '../components/common/LocationInput.jsx';
 import RoutePreviewMap from '../components/map/RoutePreviewMap.jsx';
+
+function simplifyPolyline(coords, maxPoints = 450) {
+  if (!Array.isArray(coords) || coords.length === 0) return [];
+  const round5 = (n) => Math.round(Number(n) * 1e5) / 1e5;
+  const cleaned = coords
+    .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+    .map(([lat, lng]) => [round5(lat), round5(lng)]);
+  if (cleaned.length <= maxPoints) return cleaned;
+
+  const sampled = [cleaned[0]];
+  const step = (cleaned.length - 1) / (maxPoints - 1);
+  for (let i = 1; i < maxPoints - 1; i++) {
+    sampled.push(cleaned[Math.round(i * step)]);
+  }
+  sampled.push(cleaned[cleaned.length - 1]);
+  return sampled;
+}
 
 const tripPresets = [
   {
@@ -56,28 +73,23 @@ export function CreateTrip() {
 
   const [tripType, setTripType] = useState(initialMode);
   const [groups, setGroups] = useState([]);
+  const [recentTripsDestinations, setRecentTripsDestinations] = useState([]);
   const [groupId, setGroupId] = useState(initialGroupId);
-  const [tripName, setTripName] = useState('Delhi to Manali Road Trip');
+  const [tripName, setTripName] = useState('');
+  const hasManualNameRef = useRef(false);
+  const userTouchedOriginRef = useRef(false);
 
-  const [originLoc, setOriginLoc] = useState({
-    address: 'Connaught Place, New Delhi',
-    lat: 28.6315,
-    lng: 77.2167
-  });
+  const [originLoc, setOriginLoc] = useState(null);
+  const [destLoc, setDestLoc] = useState(null);
 
-  const [destLoc, setDestLoc] = useState({
-    address: 'Mall Road, Manali, Himachal Pradesh',
-    lat: 32.2396,
-    lng: 77.1887
-  });
-
-  const [distance, setDistance] = useState('535 km');
-  const [duration, setDuration] = useState('11h 30m');
+  const [distance, setDistance] = useState('-- km');
+  const [duration, setDuration] = useState('--');
   const [routeAlternatives, setRouteAlternatives] = useState([]);
   const [selectedRouteIndex, setSelectedRouteIndex] = useState(0);
   const [isRouting, setIsRouting] = useState(false);
 
   const [isLoading, setIsLoading] = useState(false);
+  const [submitAction, setSubmitAction] = useState(null); // 'create' | 'start' | null
   const [error, setError] = useState('');
 
   const [isCreateGroupOpen, setIsCreateGroupOpen] = useState(false);
@@ -87,16 +99,71 @@ export function CreateTrip() {
     const recommendation = location.state?.recommendation;
     if (!recommendation) return;
 
+    hasManualNameRef.current = true;
+    userTouchedOriginRef.current = true;
     setTripName(recommendation.name || 'Recommended Road Trip');
     setOriginLoc({ address: recommendation.origin, lat: recommendation.origin_lat, lng: recommendation.origin_lng });
     setDestLoc({ address: recommendation.destination, lat: recommendation.destination_lat, lng: recommendation.destination_lng });
   }, [location.state]);
 
+  // Auto-detect real current GPS as initial Origin when no recommendation was passed
+  useEffect(() => {
+    if (location.state?.recommendation) return;
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) return;
+
+    let cancelled = false;
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        if (cancelled || userTouchedOriginRef.current) return;
+        const lat = Number(pos.coords.latitude);
+        const lng = Number(pos.coords.longitude);
+        let address = 'Current Location';
+        try {
+          const controller = new AbortController();
+          const t = setTimeout(() => controller.abort(), 4500);
+          const res = await fetch(
+            `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`,
+            { signal: controller.signal }
+          );
+          clearTimeout(t);
+          if (res.ok) {
+            const data = await res.json();
+            address = formatReverseGeocodeAddress(data);
+          }
+        } catch {
+          // Keep "Current Location" fallback
+        }
+        if (!cancelled && !userTouchedOriginRef.current) {
+          setOriginLoc({ address, lat, lng });
+        }
+      },
+      () => {},
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+
+    return () => { cancelled = true; };
+  }, [location.state]);
+
+  // Dynamically populate Trip Name ONLY when BOTH Origin & Destination have confirmed coordinates
+  useEffect(() => {
+    if (hasManualNameRef.current) return;
+    if (!hasConfirmedCoords(originLoc) || !hasConfirmedCoords(destLoc)) return;
+    const oCity = originLoc.address?.split(',')[0]?.trim();
+    const dCity = destLoc.address?.split(',')[0]?.trim();
+    if (oCity && dCity) {
+      setTripName(`${oCity} to ${dCity}`);
+    }
+  }, [originLoc, destLoc]);
+
   const fetchGroups = async () => {
     try {
-      const data = await api.getGroups();
-      const loadedGroups = data.groups || [];
+      const [groupsRes, recRes] = await Promise.all([
+        api.getGroups(),
+        api.getRecommendedTrips().catch(() => ({ recommendations: [] }))
+      ]);
+      const loadedGroups = groupsRes.groups || [];
       setGroups(loadedGroups);
+      setRecentTripsDestinations(Array.isArray(recRes?.recommendations) ? recRes.recommendations : []);
       if (loadedGroups.length > 0 && (!groupId || !loadedGroups.some(g => g.id === groupId))) {
         setGroupId(loadedGroups[0].id);
       }
@@ -110,16 +177,20 @@ export function CreateTrip() {
   }, []);
 
   useEffect(() => {
-    const normalizedOrigin = originLoc && Number.isFinite(Number(originLoc.lat)) && Number.isFinite(Number(originLoc.lng))
+    const normalizedOrigin = hasConfirmedCoords(originLoc)
       ? { ...originLoc, lat: Number(originLoc.lat), lng: Number(originLoc.lng) }
       : null;
-    const normalizedDestination = destLoc && Number.isFinite(Number(destLoc.lat)) && Number.isFinite(Number(destLoc.lng))
+    const normalizedDestination = hasConfirmedCoords(destLoc)
       ? { ...destLoc, lat: Number(destLoc.lat), lng: Number(destLoc.lng) }
       : null;
 
     if (normalizedOrigin && normalizedDestination) {
+      const controller = new AbortController();
       setIsRouting(true);
-      fetch(`https://router.project-osrm.org/route/v1/driving/${normalizedOrigin.lng},${normalizedOrigin.lat};${normalizedDestination.lng},${normalizedDestination.lat}?overview=full&geometries=geojson&alternatives=3`)
+      fetch(
+        `https://router.project-osrm.org/route/v1/driving/${normalizedOrigin.lng},${normalizedOrigin.lat};${normalizedDestination.lng},${normalizedDestination.lat}?overview=simplified&geometries=geojson&alternatives=3`,
+        { signal: controller.signal }
+      )
         .then(res => res.json())
         .then(data => {
           if (data.code === 'Ok' && data.routes.length > 0) {
@@ -132,9 +203,10 @@ export function CreateTrip() {
               let summary = r.legs?.[0]?.summary || `Route Option ${index + 1}`;
               if (!summary) summary = index === 0 ? 'Fastest Route' : `Alternative Route ${index}`;
 
-              const coords = Array.isArray(r.geometry?.coordinates)
+              const rawCoords = Array.isArray(r.geometry?.coordinates)
                 ? r.geometry.coordinates.map(([lng, lat]) => [lat, lng])
                 : [];
+              const coords = simplifyPolyline(rawCoords, 450);
 
               return {
                 summary,
@@ -149,18 +221,70 @@ export function CreateTrip() {
             setSelectedRouteIndex(0);
             setDistance(alternatives[0].distance);
             setDuration(alternatives[0].duration);
-          } else {
+            return true;
+          }
+          return false;
+        })
+        .then(async (ok) => {
+          if (ok || controller.signal.aborted) return;
+          const fallback = await api.calculateRoute({
+            origin: { lat: normalizedOrigin.lat, lng: normalizedOrigin.lng },
+            destination: { lat: normalizedDestination.lat, lng: normalizedDestination.lng }
+          }).catch(() => null);
+          if (fallback && !controller.signal.aborted) {
+            let coords = [];
+            try {
+              const parsed = fallback.polyline ? JSON.parse(fallback.polyline) : [];
+              if (Array.isArray(parsed)) coords = simplifyPolyline(parsed, 450);
+            } catch {}
+            setRouteAlternatives([{
+              summary: 'Fastest Route',
+              distance: fallback.distance || '-- km',
+              duration: fallback.duration || '--',
+              coords,
+              polyline: coords.length >= 2 ? JSON.stringify(coords) : ''
+            }]);
+            setSelectedRouteIndex(0);
+            setDistance(fallback.distance || '-- km');
+            setDuration(fallback.duration || '--');
+          } else if (!controller.signal.aborted) {
             setRouteAlternatives([]);
             setDistance('-- km');
             setDuration('--');
           }
         })
-        .catch(() => {
-          setRouteAlternatives([]);
-          setDistance('-- km');
-          setDuration('--');
+        .catch(async (err) => {
+          if (err?.name === 'AbortError') return;
+          const fallback = await api.calculateRoute({
+            origin: { lat: normalizedOrigin.lat, lng: normalizedOrigin.lng },
+            destination: { lat: normalizedDestination.lat, lng: normalizedDestination.lng }
+          }).catch(() => null);
+          if (fallback && !controller.signal.aborted) {
+            let coords = [];
+            try {
+              const parsed = fallback.polyline ? JSON.parse(fallback.polyline) : [];
+              if (Array.isArray(parsed)) coords = simplifyPolyline(parsed, 450);
+            } catch {}
+            setRouteAlternatives([{
+              summary: 'Fastest Route',
+              distance: fallback.distance || '-- km',
+              duration: fallback.duration || '--',
+              coords,
+              polyline: coords.length >= 2 ? JSON.stringify(coords) : ''
+            }]);
+            setSelectedRouteIndex(0);
+            setDistance(fallback.distance || '-- km');
+            setDuration(fallback.duration || '--');
+          } else if (!controller.signal.aborted) {
+            setRouteAlternatives([]);
+            setDistance('-- km');
+            setDuration('--');
+          }
         })
-        .finally(() => setIsRouting(false));
+        .finally(() => {
+          if (!controller.signal.aborted) setIsRouting(false);
+        });
+      return () => controller.abort();
     } else {
       setRouteAlternatives([]);
       setDistance('-- km');
@@ -180,6 +304,7 @@ export function CreateTrip() {
   };
 
   const handleSwapLocations = () => {
+    userTouchedOriginRef.current = true;
     const prevOrigin = originLoc;
     setOriginLoc(destLoc);
     setDestLoc(prevOrigin);
@@ -195,21 +320,22 @@ export function CreateTrip() {
   };
 
   const handleApplyPreset = (preset) => {
+    hasManualNameRef.current = true;
+    userTouchedOriginRef.current = true;
     setTripName(preset.name);
     setOriginLoc({ address: preset.origin, lat: preset.origin_lat, lng: preset.origin_lng });
     setDestLoc({ address: preset.destination, lat: preset.destination_lat, lng: preset.destination_lng });
   };
 
-  const handleCreate = async (e) => {
-    e.preventDefault();
+  const submitTrip = async ({ startImmediately }) => {
     if (tripType === 'group' && !groupId) {
       setError('Please select or create a travel group first.');
       return;
     }
-    const normalizedOrigin = originLoc && Number.isFinite(Number(originLoc.lat)) && Number.isFinite(Number(originLoc.lng))
+    const normalizedOrigin = hasConfirmedCoords(originLoc)
       ? { ...originLoc, lat: Number(originLoc.lat), lng: Number(originLoc.lng) }
       : null;
-    const normalizedDestination = destLoc && Number.isFinite(Number(destLoc.lat)) && Number.isFinite(Number(destLoc.lng))
+    const normalizedDestination = hasConfirmedCoords(destLoc)
       ? { ...destLoc, lat: Number(destLoc.lat), lng: Number(destLoc.lng) }
       : null;
 
@@ -218,14 +344,19 @@ export function CreateTrip() {
       return;
     }
 
+    const oCity = normalizedOrigin.address?.split(',')[0]?.trim() || 'Origin';
+    const dCity = normalizedDestination.address?.split(',')[0]?.trim() || 'Destination';
+    const resolvedName = tripName.trim() || `${oCity} to ${dCity}`;
+
     setIsLoading(true);
+    setSubmitAction(startImmediately ? 'start' : 'create');
     setError('');
 
     try {
       const data = await api.createTrip({
         tripType,
         group_id: tripType === 'solo' ? null : groupId,
-        name: tripName.trim(),
+        name: resolvedName,
         origin: normalizedOrigin.address.trim(),
         destination: normalizedDestination.address.trim(),
         origin_lat: normalizedOrigin.lat,
@@ -241,19 +372,27 @@ export function CreateTrip() {
         throw new Error('Trip was created but no trip ID was returned by server.');
       }
 
-      try {
-        await api.startTrip(data.trip.id);
-      } catch (startErr) {
-        console.warn('Trip created, start warning:', startErr);
+      if (startImmediately) {
+        try {
+          await api.startTrip(data.trip.id);
+        } catch (startErr) {
+          console.warn('Trip created, start warning:', startErr);
+        }
       }
 
       useTripStore.getState().resetTrip();
       navigate(`/trips/${data.trip.id}`);
     } catch (err) {
-      setError(err.message || 'Failed to create trip. Please try again.');
+      setError(err.message || 'Failed to create trip.');
     } finally {
       setIsLoading(false);
+      setSubmitAction(null);
     }
+  };
+
+  const handleCreate = (e) => {
+    e.preventDefault();
+    submitTrip({ startImmediately: false });
   };
 
   return (
@@ -276,7 +415,9 @@ export function CreateTrip() {
           >
             <ArrowLeft className="w-[18px] h-[18px]" strokeWidth={1.75} />
           </Link>
-          <h1 className="font-display text-lg font-semibold text-[#202124]">Plan Group Road Trip</h1>
+          <h1 className="font-display text-lg font-semibold text-[#202124]">
+            {tripType === 'solo' ? 'Plan Solo Road Trip' : 'Plan Group Road Trip'}
+          </h1>
         </div>
 
         <form onSubmit={handleCreate} className="flex-1 flex flex-col justify-between px-5 py-4 space-y-4">
@@ -377,7 +518,7 @@ export function CreateTrip() {
                 <select
                   value={groupId}
                   onChange={(e) => setGroupId(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E8EAED] text-[#202124] text-sm focus:outline-none focus:border-[#1A73E8]"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E8EAED] text-[#202124] text-base sm:text-sm focus:outline-none focus:border-[#1A73E8]"
                 >
                   {groups.map((g) => (
                     <option key={g.id} value={g.id}>
@@ -394,11 +535,13 @@ export function CreateTrip() {
               <label className="block text-xs font-medium text-[#5F6368] mb-1.5">Trip Name</label>
               <input
                 type="text"
-                required
                 value={tripName}
-                onChange={(e) => setTripName(e.target.value)}
-                placeholder="e.g. Manali Expedition 2026"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E8EAED] text-[#202124] placeholder-[#80868B] text-sm focus:outline-none focus:border-[#1A73E8]"
+                onChange={(e) => {
+                  hasManualNameRef.current = e.target.value.trim().length > 0;
+                  setTripName(e.target.value);
+                }}
+                placeholder="Auto-filled from route or enter custom name"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-[#E8EAED] text-[#202124] placeholder-[#80868B] text-base sm:text-sm focus:outline-none focus:border-[#1A73E8]"
               />
             </div>
 
@@ -406,10 +549,15 @@ export function CreateTrip() {
             <div className="relative space-y-2.5">
               <LocationInput
                 label="Origin"
-                placeholder="Starting point"
+                placeholder="Current location or search starting point"
                 value={originLoc}
-                onChange={setOriginLoc}
+                onChange={(val) => {
+                  userTouchedOriginRef.current = true;
+                  setOriginLoc(val);
+                }}
                 iconColor="text-[#188038]"
+                allowCurrentLocation={true}
+                biasCoords={originLoc}
               />
 
               <div className="flex justify-end -my-1 relative z-10 pr-2">
@@ -426,10 +574,13 @@ export function CreateTrip() {
 
               <LocationInput
                 label="Destination"
-                placeholder="Final destination"
+                placeholder="Where are you heading?"
                 value={destLoc}
                 onChange={setDestLoc}
                 iconColor="text-[#D93025]"
+                showRecommendations={true}
+                biasCoords={originLoc}
+                recentDestinations={recentTripsDestinations}
               />
             </div>
 
@@ -487,16 +638,26 @@ export function CreateTrip() {
             )}
           </div>
 
-          {/* Sticky Primary Submit Button */}
+          {/* Sticky Two-Button Action Row: Create Trip (Preview) vs Start Now */}
           <div className="sticky bottom-0 bg-white/95 backdrop-blur-xs pt-3 pb-1 border-t border-[#E8EAED]">
-            <button
-              type="submit"
-              disabled={isLoading || (tripType === 'group' && !groupId) || !originLoc || !destLoc || distance === '-- km' || distance === 'Unknown'}
-              className="w-full py-3 rounded-full bg-[#1A73E8] hover:bg-[#1557D0] text-white font-medium text-sm shadow-gmap-sm transition-all flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.99]"
-            >
-              <span>{isLoading ? 'Creating Trip…' : 'Create & Start Trip'}</span>
-              <ArrowRight className="w-4 h-4" strokeWidth={1.75} />
-            </button>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="submit"
+                disabled={isLoading || (tripType === 'group' && !groupId) || !originLoc || !destLoc || distance === '-- km' || distance === 'Unknown'}
+                className="min-h-[44px] py-2.5 px-4 rounded-full bg-[#1A73E8] hover:bg-[#1557D0] text-white font-medium text-sm shadow-gmap-sm transition-all flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.99]"
+              >
+                <span>{isLoading && submitAction === 'create' ? 'Creating…' : 'Create Trip'}</span>
+                <ArrowRight className="w-4 h-4" strokeWidth={1.75} />
+              </button>
+              <button
+                type="button"
+                onClick={() => submitTrip({ startImmediately: true })}
+                disabled={isLoading || (tripType === 'group' && !groupId) || !originLoc || !destLoc || distance === '-- km' || distance === 'Unknown'}
+                className="min-h-[44px] py-2.5 px-4 rounded-full bg-[#E8F0FE] hover:bg-[#D2E3FC] text-[#1A73E8] font-medium text-sm transition-all flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.99]"
+              >
+                <span>{isLoading && submitAction === 'start' ? 'Starting…' : 'Start Now'}</span>
+              </button>
+            </div>
           </div>
         </form>
       </div>

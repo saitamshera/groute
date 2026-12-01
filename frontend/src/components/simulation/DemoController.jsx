@@ -14,6 +14,7 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { getSocket } from '../../services/socket.js';
+import { useShallow } from 'zustand/react/shallow';
 import useTripStore from '../../store/tripStore.js';
 import useAuthStore from '../../store/authStore.js';
 
@@ -63,8 +64,16 @@ const defaultCohorts = [
 ];
 
 export function DemoController() {
-  const { trip, isSimulationActive, setSimulationActive, routeCoords, members } = useTripStore();
-  const { user: currentUser } = useAuthStore();
+  const { trip, isSimulationActive, setSimulationActive, routeCoords, members } = useTripStore(
+    useShallow((s) => ({
+      trip: s.trip,
+      isSimulationActive: s.isSimulationActive,
+      setSimulationActive: s.setSimulationActive,
+      routeCoords: s.routeCoords,
+      members: s.members
+    }))
+  );
+  const currentUser = useAuthStore((s) => s.user);
   const [speedMultiplier, setSpeedMultiplier] = useState(2); // 1x, 2x, 5x, 10x
   const [stepIndex, setStepIndex] = useState(0);
   const [simAmanStopped, setSimAmanStopped] = useState(false);
@@ -75,6 +84,7 @@ export function DemoController() {
   const [simAllArrived, setSimAllArrived] = useState(false);
   const [isMinimized, setIsMinimized] = useState(true); // Minimized by default
   const timerRef = useRef(null);
+  const amanLongStopAnchorRef = useRef(false);
 
   // Dynamically map cohorts to prevent generating a second instance of the logged-in user
   const simulatedMembers = useMemo(() => {
@@ -284,8 +294,11 @@ export function DemoController() {
         if (forceAmanLong || forceAmanStop) {
           // Stop at ~15% along the route
           const murthal = getSimCoords(27, 0, mPolylineData, mTotalDistance);
-          // If long stop, backdate timestamp by 11 minutes (660s) to trigger 10-min long stop alert
-          const simulatedTimestamp = forceAmanLong ? Date.now() - 660000 : Date.now();
+          let simulatedTimestamp = Date.now();
+          if (forceAmanLong && !amanLongStopAnchorRef.current) {
+            amanLongStopAnchorRef.current = true;
+            simulatedTimestamp = Date.now() - 660000; // Initial stationary anchor 11 min ago
+          }
           socket.emit('location:update', {
             tripId: trip.id,
             isSimulated: true,
@@ -371,6 +384,7 @@ export function DemoController() {
   };
 
   const handleReset = () => {
+    amanLongStopAnchorRef.current = false;
     setSimulationActive(false);
     setStepIndex(0);
     setSimAmanStopped(false);
@@ -383,6 +397,7 @@ export function DemoController() {
   };
 
   const triggerAmanStop = () => {
+    amanLongStopAnchorRef.current = false;
     const next = !simAmanStopped;
     setSimAmanStopped(next);
     setSimAmanLongStop(false);
@@ -391,9 +406,16 @@ export function DemoController() {
 
   const triggerAmanLongStop = () => {
     const next = !simAmanLongStop;
+    amanLongStopAnchorRef.current = false;
     setSimAmanLongStop(next);
     setSimAmanStopped(next);
-    emitSimulatedStep(stepIndex, next, next, simKaranSplit, simPriyaDeviation, simRahulArrived, simAllArrived);
+    if (next) {
+      // Emit initial 11-min-ago anchor ping then immediate current ping so duration >= 10m computes immediately
+      emitSimulatedStep(stepIndex, true, true, simKaranSplit, simPriyaDeviation, simRahulArrived, simAllArrived);
+      emitSimulatedStep(stepIndex, true, true, simKaranSplit, simPriyaDeviation, simRahulArrived, simAllArrived);
+    } else {
+      emitSimulatedStep(stepIndex, false, false, simKaranSplit, simPriyaDeviation, simRahulArrived, simAllArrived);
+    }
   };
 
   const triggerKaranSplit = () => {

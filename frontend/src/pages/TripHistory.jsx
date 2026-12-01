@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useDeferredValue } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -20,6 +20,7 @@ export function TripHistory() {
   const [trips, setTrips] = useState([]);
   const [stats, setStats] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
 
@@ -46,7 +47,7 @@ export function TripHistory() {
   }, []);
 
   const filteredTrips = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = deferredSearchQuery.trim().toLowerCase();
     if (!q) return trips;
     return trips.filter(
       (t) =>
@@ -55,7 +56,7 @@ export function TripHistory() {
         t.destination?.toLowerCase().includes(q) ||
         t.group_name?.toLowerCase().includes(q)
     );
-  }, [trips, searchQuery]);
+  }, [trips, deferredSearchQuery]);
 
   if (isLoading) {
     return (
@@ -127,7 +128,7 @@ export function TripHistory() {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search completed trips…"
-            className="w-full bg-transparent text-xs text-[#202124] placeholder-[#80868B] focus:outline-none"
+            className="w-full bg-transparent text-base sm:text-xs text-[#202124] placeholder-[#80868B] focus:outline-none"
           />
         </div>
       </div>

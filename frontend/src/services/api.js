@@ -14,10 +14,20 @@ async function request(endpoint, options = {}) {
   };
 
   const response = await fetch(`${API_BASE}${endpoint}`, config);
-  const data = await response.json();
+  const rawText = await response.text();
+  let data = null;
+  if (rawText) {
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      data = { error: response.ok ? 'Invalid JSON response from server' : `Server error (${response.status})` };
+    }
+  } else {
+    data = {};
+  }
 
   if (!response.ok) {
-    throw new Error(data.error || 'Network request failed');
+    throw new Error(data?.error || `Request failed (${response.status})`);
   }
 
   return data;
@@ -55,6 +65,23 @@ export const api = {
 
   // Routes
   calculateRoute: (body) => request('/api/routes/calculate', { method: 'POST', body: JSON.stringify(body) }),
+  suggestLocations: (query, biasCoords = null, signal = undefined) => {
+    const params = new URLSearchParams({ q: query || '' });
+    if (Number.isFinite(Number(biasCoords?.lat)) && Number.isFinite(Number(biasCoords?.lng))) {
+      params.set('lat', String(biasCoords.lat));
+      params.set('lng', String(biasCoords.lng));
+    }
+    return request(`/api/routes/suggest?${params.toString()}`, signal ? { signal } : {});
+  },
+  getRecommendedDestinations: (biasCoords = null) => {
+    const params = new URLSearchParams();
+    if (Number.isFinite(Number(biasCoords?.lat)) && Number.isFinite(Number(biasCoords?.lng))) {
+      params.set('lat', String(biasCoords.lat));
+      params.set('lng', String(biasCoords.lng));
+    }
+    const qs = params.toString();
+    return request(`/api/routes/destinations${qs ? `?${qs}` : ''}`);
+  },
 };
 
 export default api;

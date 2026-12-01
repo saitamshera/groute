@@ -4,28 +4,159 @@ import {
   remainingDistanceAlongPolylineKm
 } from '../utils/geo.js';
 
-const geocodeCache = new Map();
-const poiCache = new Map();
-const routeCache = new Map();
 const ROUTE_CACHE_TTL_MS = 30 * 60 * 1000;
 const ROUTE_CACHE_MAX_SIZE = 200;
 
-function getCachedRoute(key) {
-  const entry = routeCache.get(key);
-  if (!entry) return null;
-  if (Date.now() - entry.cachedAt > ROUTE_CACHE_TTL_MS) {
-    routeCache.delete(key);
-    return null;
+function createBoundedTtlCache(maxSize = ROUTE_CACHE_MAX_SIZE, ttlMs = ROUTE_CACHE_TTL_MS) {
+  const map = new Map();
+  return {
+    get(key) {
+      const entry = map.get(key);
+      if (!entry) return undefined;
+      if (Date.now() - entry.cachedAt > ttlMs) {
+        map.delete(key);
+        return undefined;
+      }
+      return entry.value;
+    },
+    has(key) {
+      return this.get(key) !== undefined;
+    },
+    set(key, value) {
+      if (map.size >= maxSize && !map.has(key)) {
+        const oldestKey = map.keys().next().value;
+        if (oldestKey !== undefined) map.delete(oldestKey);
+      }
+      map.set(key, { value, cachedAt: Date.now() });
+    },
+    delete(key) {
+      return map.delete(key);
+    }
+  };
+}
+
+const geocodeCache = createBoundedTtlCache();
+const poiCache = createBoundedTtlCache();
+const routeCache = createBoundedTtlCache();
+const suggestCache = createBoundedTtlCache(200, 10 * 60 * 1000);
+const destinationCache = createBoundedTtlCache(100, 10 * 60 * 1000);
+
+const CURATED_PLACES = [
+  { id: 'cur-cp', name: 'Connaught Place', subtitle: 'New Delhi, Delhi', address: 'Connaught Place, New Delhi, Delhi', lat: 28.6315, lng: 77.2167, category: 'landmark', aliases: ['cp', 'rajiv chowk', 'connaught'] },
+  { id: 'cur-indiagate', name: 'India Gate', subtitle: 'New Delhi, Delhi', address: 'India Gate, New Delhi, Delhi', lat: 28.6129, lng: 77.2295, category: 'landmark', aliases: ['kartavya path'] },
+  { id: 'cur-cyberhub', name: 'DLF CyberHub', subtitle: 'Gurugram, Haryana', address: 'DLF CyberHub, Gurugram, Haryana', lat: 28.4950, lng: 77.0895, category: 'hub', aliases: ['gurgaon', 'cyber city', 'gurugram'] },
+  { id: 'cur-noida', name: 'Sector 18 Noida', subtitle: 'Noida, Uttar Pradesh', address: 'Sector 18, Noida, Uttar Pradesh', lat: 28.5708, lng: 77.3261, category: 'hub', aliases: ['noida', 'dlf mall'] },
+  { id: 'cur-murthal', name: 'Murthal (Amrik Sukhdev)', subtitle: 'NH44, Sonipat, Haryana', address: 'Murthal, NH44, Haryana', lat: 29.0264, lng: 77.0700, category: 'food', aliases: ['murthal', 'sukhdev dhaba'] },
+  { id: 'cur-agra', name: 'Agra (Taj Mahal)', subtitle: 'Agra, Uttar Pradesh', address: 'Taj Mahal, Agra, Uttar Pradesh', lat: 27.1751, lng: 78.0421, category: 'getaway', aliases: ['taj mahal', 'agra'] },
+  { id: 'cur-jaipur', name: 'Jaipur', subtitle: 'Rajasthan', address: 'Jaipur, Rajasthan', lat: 26.9124, lng: 75.7873, category: 'getaway', aliases: ['pink city', 'hawa mahal'] },
+  { id: 'cur-neemrana', name: 'Neemrana Fort Palace', subtitle: 'NH48, Alwar, Rajasthan', address: 'Neemrana, Rajasthan', lat: 27.9889, lng: 76.3883, category: 'getaway', aliases: ['neemrana'] },
+  { id: 'cur-rishikesh', name: 'Rishikesh', subtitle: 'Uttarakhand', address: 'Rishikesh, Uttarakhand', lat: 30.0869, lng: 78.2676, category: 'getaway', aliases: ['lakshman jhula', 'tapovan'] },
+  { id: 'cur-haridwar', name: 'Haridwar', subtitle: 'Uttarakhand', address: 'Har Ki Pauri, Haridwar, Uttarakhand', lat: 29.9457, lng: 78.1642, category: 'getaway', aliases: ['har ki pauri'] },
+  { id: 'cur-mussoorie', name: 'Mussoorie', subtitle: 'Uttarakhand', address: 'Mall Road, Mussoorie, Uttarakhand', lat: 30.4598, lng: 78.0644, category: 'getaway', aliases: ['mussorie', 'dehradun hills'] },
+  { id: 'cur-chandigarh', name: 'Chandigarh', subtitle: 'Sukhna Lake & Sector 17', address: 'Chandigarh', lat: 30.7333, lng: 76.7794, category: 'city', aliases: ['sukhna lake', 'mohali'] },
+  { id: 'cur-shimla', name: 'Shimla', subtitle: 'Himachal Pradesh', address: 'The Ridge, Shimla, Himachal Pradesh', lat: 31.1048, lng: 77.1734, category: 'getaway', aliases: ['kufri'] },
+  { id: 'cur-manali', name: 'Manali', subtitle: 'Himachal Pradesh', address: 'Mall Road, Manali, Himachal Pradesh', lat: 32.2396, lng: 77.1887, category: 'getaway', aliases: ['solang', 'rohtang', 'kullu'] },
+  { id: 'cur-mumbai', name: 'Bandra West', subtitle: 'Mumbai, Maharashtra', address: 'Bandra West, Mumbai, Maharashtra', lat: 19.0596, lng: 72.8295, category: 'city', aliases: ['mumbai', 'marine drive', 'andheri'] },
+  { id: 'cur-lonavala', name: 'Lonavala', subtitle: 'Maharashtra', address: 'Lonavala, Maharashtra', lat: 18.7557, lng: 73.4091, category: 'getaway', aliases: ['khandala', 'tiger point'] },
+  { id: 'cur-pune', name: 'Pune', subtitle: 'Maharashtra', address: 'Koregaon Park, Pune, Maharashtra', lat: 18.5204, lng: 73.8567, category: 'city', aliases: ['pune', 'koregaon park'] },
+  { id: 'cur-mahabaleshwar', name: 'Mahabaleshwar', subtitle: 'Maharashtra', address: 'Mahabaleshwar, Maharashtra', lat: 17.9307, lng: 73.6477, category: 'getaway', aliases: ['panchgani'] },
+  { id: 'cur-goa', name: 'Panaji, Goa', subtitle: 'Goa', address: 'Panaji, Goa', lat: 15.4909, lng: 73.8278, category: 'getaway', aliases: ['goa', 'baga', 'calangute'] },
+  { id: 'cur-bengaluru', name: 'Indiranagar', subtitle: 'Bengaluru, Karnataka', address: 'Indiranagar, Bengaluru, Karnataka', lat: 12.9716, lng: 77.5946, category: 'city', aliases: ['bangalore', 'bengaluru', 'koramangala'] },
+  { id: 'cur-nandi', name: 'Nandi Hills', subtitle: 'Karnataka', address: 'Nandi Hills, Karnataka', lat: 13.3702, lng: 77.6835, category: 'getaway', aliases: ['nandi'] },
+  { id: 'cur-mysuru', name: 'Mysuru', subtitle: 'Karnataka', address: 'Mysuru Palace, Mysuru, Karnataka', lat: 12.2958, lng: 76.6394, category: 'getaway', aliases: ['mysore'] },
+  { id: 'cur-coorg', name: 'Madikeri, Coorg', subtitle: 'Karnataka', address: 'Madikeri, Coorg, Karnataka', lat: 12.4244, lng: 75.7382, category: 'getaway', aliases: ['coorg', 'kodagu'] },
+  { id: 'cur-ooty', name: 'Ooty', subtitle: 'Tamil Nadu', address: 'Ooty, Tamil Nadu', lat: 11.4102, lng: 76.6950, category: 'getaway', aliases: ['udhagamandalam', 'coonoor'] },
+  { id: 'cur-hyderabad', name: 'Hyderabad', subtitle: 'Telangana', address: 'Banjara Hills, Hyderabad, Telangana', lat: 17.3850, lng: 78.4867, category: 'city', aliases: ['charminar', 'gachibowli'] },
+  { id: 'cur-chennai', name: 'Chennai', subtitle: 'Tamil Nadu', address: 'Marina Beach, Chennai, Tamil Nadu', lat: 13.0827, lng: 80.2707, category: 'city', aliases: ['marina beach', 'madras'] },
+  { id: 'cur-pondicherry', name: 'Puducherry', subtitle: 'White Town, Puducherry', address: 'White Town, Puducherry', lat: 11.9416, lng: 79.8083, category: 'getaway', aliases: ['pondicherry', 'pondy', 'auroville'] },
+  { id: 'cur-kolkata', name: 'Kolkata', subtitle: 'West Bengal', address: 'Park Street, Kolkata, West Bengal', lat: 22.5726, lng: 88.3639, category: 'city', aliases: ['calcutta', 'howrah'] },
+  { id: 'cur-udaipur', name: 'Udaipur', subtitle: 'Rajasthan', address: 'Lake Pichola, Udaipur, Rajasthan', lat: 24.5854, lng: 73.7125, category: 'getaway', aliases: ['city palace'] }
+];
+
+function levenshtein(a, b) {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = temp;
+    }
   }
-  return entry.value;
+  return dp[n];
+}
+
+function scorePlaceMatch(query, place) {
+  const q = query.toLowerCase().trim();
+  const candidates = [place.name, place.address, ...(place.aliases || [])].map(s => s.toLowerCase());
+
+  let best = 0;
+  for (const target of candidates) {
+    if (target === q) return 100;
+    if (target.startsWith(q)) best = Math.max(best, 92);
+    else if (target.includes(q)) best = Math.max(best, 80);
+
+    // Token-by-token fuzzy match against query & individual tokens
+    const targetWords = target.split(/[\s,()-]+/).filter(Boolean);
+    const queryWords = q.split(/[\s,()-]+/).filter(Boolean);
+    const maxLen = Math.max(q.length, target.length);
+    const distFull = levenshtein(q, target.slice(0, Math.max(q.length + 3, target.length)));
+    const simFull = maxLen > 0 ? 1 - distFull / Math.max(q.length, target.slice(0, q.length + 3).length) : 0;
+    if (simFull >= 0.6) {
+      best = Math.max(best, Math.round(simFull * 85));
+    }
+
+    if (queryWords.length > 0 && targetWords.length > 0) {
+      let matchedTokens = 0;
+      let tokenScoreSum = 0;
+      for (const qw of queryWords) {
+        let bestWordSim = 0;
+        for (const tw of targetWords) {
+          if (tw.startsWith(qw)) {
+            bestWordSim = Math.max(bestWordSim, 0.95);
+          } else {
+            const d = levenshtein(qw, tw);
+            const s = 1 - d / Math.max(qw.length, tw.length, 1);
+            bestWordSim = Math.max(bestWordSim, s);
+          }
+        }
+        if (bestWordSim >= 0.55) {
+          matchedTokens++;
+          tokenScoreSum += bestWordSim;
+        }
+      }
+      if (matchedTokens > 0) {
+        const ratio = matchedTokens / queryWords.length;
+        const avgSim = tokenScoreSum / queryWords.length;
+        best = Math.max(best, Math.round(ratio * avgSim * 90));
+      }
+    }
+  }
+  return best;
+}
+
+function formatPhotonLabel(props) {
+  const name = props.name || props.street || props.suburb || props.city || props.town || props.village || props.county || '';
+  const subParts = [props.suburb, props.city || props.town || props.village, props.state]
+    .filter(Boolean)
+    .filter((v, i, arr) => v !== name && arr.indexOf(v) === i);
+  const subtitle = subParts.join(', ') || props.country || '';
+  const address = [name, subtitle].filter(Boolean).join(', ');
+  return { name: name || subtitle || 'Location', subtitle, address };
+}
+
+function getCachedRoute(key) {
+  return routeCache.get(key) ?? null;
 }
 
 function setCachedRoute(key, value) {
-  if (routeCache.size >= ROUTE_CACHE_MAX_SIZE) {
-    const oldestKey = routeCache.keys().next().value;
-    if (oldestKey) routeCache.delete(oldestKey);
-  }
-  routeCache.set(key, { value, cachedAt: Date.now() });
+  routeCache.set(key, value);
 }
 const isDemoModeEnabled = () => process.env.DEMO_MODE === 'true';
 
@@ -56,6 +187,23 @@ const knownWaypoints = [
   { name: 'Old Manali, Himachal Pradesh', lat: 32.2548, lng: 77.1751, radiusKm: 5 },
   { name: 'Solang Valley, Manali', lat: 32.3166, lng: 77.1575, radiusKm: 6 }
 ];
+
+function simplifyPolyline(coords, maxPoints = 450) {
+  if (!Array.isArray(coords) || coords.length === 0) return [];
+  const round5 = (n) => Math.round(Number(n) * 1e5) / 1e5;
+  const cleaned = coords
+    .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+    .map(([lat, lng]) => [round5(lat), round5(lng)]);
+  if (cleaned.length <= maxPoints) return cleaned;
+
+  const sampled = [cleaned[0]];
+  const step = (cleaned.length - 1) / (maxPoints - 1);
+  for (let i = 1; i < maxPoints - 1; i++) {
+    sampled.push(cleaned[Math.round(i * step)]);
+  }
+  sampled.push(cleaned[cleaned.length - 1]);
+  return sampled;
+}
 
 function getApiKey() {
   return process.env.GEOAPIFY_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '';
@@ -239,6 +387,7 @@ export const mapService = {
             } else if (geom?.type === 'LineString' && Array.isArray(geom.coordinates)) {
               coords = geom.coordinates.map(([lng, lat]) => [lat, lng]);
             }
+            coords = simplifyPolyline(coords, 450);
 
             const result = {
               polyline: coords.length >= 2 ? JSON.stringify(coords) : '',
@@ -260,13 +409,16 @@ export const mapService = {
 
     // OSRM fallback (real road route without API key)
     try {
-      const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${originLng},${originLat};${destLng},${destLat}?overview=full&geometries=geojson`;
+      const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${originLng},${originLat};${destLng},${destLat}?overview=simplified&geometries=geojson`;
       const response = await fetch(osrmUrl, { signal: AbortSignal.timeout(4000) });
       if (response.ok) {
         const data = await response.json();
         if (data.code === 'Ok' && data.routes?.[0]?.geometry?.coordinates?.length >= 2) {
           const route = data.routes[0];
-          const coords = route.geometry.coordinates.map(([lng, lat]) => [lat, lng]);
+          const coords = simplifyPolyline(
+            route.geometry.coordinates.map(([lng, lat]) => [lat, lng]),
+            450
+          );
           const distKm = Math.round((route.distance || 0) / 1000);
           const timeSec = route.duration || 0;
           const hours = Math.floor(timeSec / 3600);
@@ -682,6 +834,240 @@ export const mapService = {
     ];
 
     return defaultPOIs.map(p => ({ ...p, lat: p.latitude, lng: p.longitude }));
+  },
+
+  /**
+   * Typo-tolerant proximity-biased location autocomplete
+   */
+  async suggestLocations(query, biasCoords = {}) {
+    const cleanQuery = typeof query === 'string' ? query.trim() : '';
+    if (cleanQuery.length < 2) return [];
+
+    const rawLat = biasCoords?.lat !== undefined && biasCoords?.lat !== null ? Number(biasCoords.lat) : NaN;
+    const rawLng = biasCoords?.lng !== undefined && biasCoords?.lng !== null ? Number(biasCoords.lng) : NaN;
+    const hasBias = isValidCoordinate(rawLat, rawLng);
+    const cacheKey = `${cleanQuery.toLowerCase()}|${hasBias ? `${rawLat.toFixed(2)},${rawLng.toFixed(2)}` : ''}`;
+
+    const cached = suggestCache.get(cacheKey);
+    if (cached) return cached;
+
+    const remoteItems = [];
+    const apiKey = getApiKey();
+
+    // 1. Geoapify Autocomplete if configured
+    if (apiKey) {
+      try {
+        const biasParam = hasBias ? `&bias=proximity:${rawLng},${rawLat}` : '';
+        const url = `https://api.geoapify.com/v1/geocode/autocomplete?text=${encodeURIComponent(cleanQuery)}${biasParam}&limit=6&apiKey=${apiKey}`;
+        const res = await fetch(url, { signal: AbortSignal.timeout(3500) });
+        if (res.ok) {
+          const data = await res.json();
+          for (const f of (data.features || [])) {
+            const p = f.properties || {};
+            const lat = Number(p.lat ?? f.geometry?.coordinates?.[1]);
+            const lng = Number(p.lon ?? f.geometry?.coordinates?.[0]);
+            if (!isValidCoordinate(lat, lng)) continue;
+            const name = p.name || p.address_line1 || p.city || cleanQuery;
+            const subtitle = p.address_line2 || [p.city, p.state].filter(Boolean).join(', ');
+            remoteItems.push({
+              id: p.place_id || `geo-${lat.toFixed(4)}-${lng.toFixed(4)}`,
+              name,
+              subtitle,
+              address: p.formatted || [name, subtitle].filter(Boolean).join(', '),
+              lat,
+              lng,
+              category: p.result_type || 'place',
+              _score: 90
+            });
+          }
+        }
+      } catch (err) {
+        console.warn('[MapService] Geoapify autocomplete failed:', err.message);
+      }
+    }
+
+    // 2. Photon by Komoot (free OSM search with typo tolerance + proximity bias)
+    if (remoteItems.length === 0) {
+      try {
+        const biasParam = hasBias ? `&lat=${rawLat}&lon=${rawLng}` : '';
+        const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(cleanQuery)}${biasParam}&limit=6`;
+        const res = await fetch(url, { signal: AbortSignal.timeout(3500) });
+        if (res.ok) {
+          const data = await res.json();
+          for (const f of (data.features || [])) {
+            const coords = f.geometry?.coordinates || [];
+            const lng = Number(coords[0]);
+            const lat = Number(coords[1]);
+            if (!isValidCoordinate(lat, lng)) continue;
+            const props = f.properties || {};
+            const { name, subtitle, address } = formatPhotonLabel(props);
+            remoteItems.push({
+              id: `photon-${props.osm_id || `${lat.toFixed(4)}-${lng.toFixed(4)}`}`,
+              name,
+              subtitle,
+              address,
+              lat,
+              lng,
+              category: props.osm_value || props.type || 'place',
+              _score: 88
+            });
+          }
+        }
+      } catch (err) {
+        console.warn('[MapService] Photon autocomplete failed:', err.message);
+      }
+    }
+
+    // 3. Nominatim fallback
+    if (remoteItems.length === 0) {
+      try {
+        const url = `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(cleanQuery)}&limit=6&countrycodes=in`;
+        const res = await fetch(url, { signal: AbortSignal.timeout(3500) });
+        if (res.ok) {
+          const data = await res.json();
+          for (const item of (Array.isArray(data) ? data : [])) {
+            const lat = Number(item.lat);
+            const lng = Number(item.lon);
+            if (!isValidCoordinate(lat, lng)) continue;
+            const parts = String(item.display_name || '').split(',').map(s => s.trim()).filter(Boolean);
+            const name = parts[0] || cleanQuery;
+            const subtitle = parts.slice(1, 3).join(', ');
+            remoteItems.push({
+              id: `nom-${item.place_id || `${lat.toFixed(4)}-${lng.toFixed(4)}`}`,
+              name,
+              subtitle,
+              address: parts.slice(0, 3).join(', ') || item.display_name,
+              lat,
+              lng,
+              category: item.type || 'place',
+              _score: 85
+            });
+          }
+        }
+      } catch (err) {
+        console.warn('[MapService] Nominatim fallback failed:', err.message);
+      }
+    }
+
+    // 4. Always run built-in fuzzy/Levenshtein match on curated places so typos never dead-end
+    const fuzzyItems = CURATED_PLACES
+      .map(place => ({ ...place, _score: scorePlaceMatch(cleanQuery, place) }))
+      .filter(p => p._score >= 52)
+      .sort((a, b) => b._score - a._score)
+      .slice(0, 6);
+
+    const combined = [...fuzzyItems.filter(p => p._score >= 78), ...remoteItems, ...fuzzyItems.filter(p => p._score < 78)];
+    const seenCoords = new Set();
+    const normalized = [];
+
+    for (const item of combined) {
+      const coordKey = `${item.lat.toFixed(3)},${item.lng.toFixed(3)}`;
+      if (seenCoords.has(coordKey)) continue;
+      seenCoords.add(coordKey);
+      const distanceKm = hasBias
+        ? Math.round(haversineDistanceKm(rawLat, rawLng, item.lat, item.lng) * 10) / 10
+        : null;
+      normalized.push({
+        id: item.id,
+        name: item.name,
+        subtitle: item.subtitle || '',
+        address: item.address || item.name,
+        lat: item.lat,
+        lng: item.lng,
+        distanceKm,
+        category: item.category || 'place',
+        _score: item._score || 80
+      });
+    }
+
+    normalized.sort((a, b) => {
+      if (b._score !== a._score) return b._score - a._score;
+      if (a.distanceKm !== null && b.distanceKm !== null) return a.distanceKm - b.distanceKm;
+      return 0;
+    });
+
+    const finalResults = normalized.slice(0, 8).map(({ _score, ...rest }) => rest);
+    suggestCache.set(cacheKey, finalResults);
+    return finalResults;
+  },
+
+  /**
+   * Smart "Where to go" destination recommendations tailored to user's origin coordinates
+   */
+  async getRecommendedDestinations(biasCoords = {}) {
+    const rawLat = biasCoords?.lat !== undefined && biasCoords?.lat !== null ? Number(biasCoords.lat) : NaN;
+    const rawLng = biasCoords?.lng !== undefined && biasCoords?.lng !== null ? Number(biasCoords.lng) : NaN;
+    const hasBias = isValidCoordinate(rawLat, rawLng);
+    const cacheKey = hasBias ? `${rawLat.toFixed(2)},${rawLng.toFixed(2)}` : 'default';
+
+    const cached = destinationCache.get(cacheKey);
+    if (cached) return cached;
+
+    const remoteNearby = [];
+    const apiKey = getApiKey();
+
+    if (hasBias && apiKey) {
+      try {
+        const url = `https://api.geoapify.com/v2/places?categories=tourism.sights,leisure.park,catering.restaurant,commercial.shopping_mall&filter=circle:${rawLng},${rawLat},25000&limit=6&apiKey=${apiKey}`;
+        const res = await fetch(url, { signal: AbortSignal.timeout(3500) });
+        if (res.ok) {
+          const data = await res.json();
+          for (const f of (data.features || [])) {
+            const p = f.properties || {};
+            if (!isValidCoordinate(p.lat, p.lon) || !p.name) continue;
+            remoteNearby.push({
+              id: p.place_id || `rec-${p.lat.toFixed(4)}-${p.lon.toFixed(4)}`,
+              name: p.name,
+              subtitle: p.suburb || p.city || p.state || 'Nearby',
+              address: p.formatted || [p.name, p.city].filter(Boolean).join(', '),
+              lat: p.lat,
+              lng: p.lon,
+              distanceKm: Math.round(haversineDistanceKm(rawLat, rawLng, p.lat, p.lon) * 10) / 10,
+              category: 'landmark'
+            });
+          }
+        }
+      } catch (err) {
+        console.warn('[MapService] Destination Geoapify lookup failed:', err.message);
+      }
+    }
+
+    const withDist = CURATED_PLACES.map(place => ({
+      id: place.id,
+      name: place.name,
+      subtitle: place.subtitle,
+      address: place.address,
+      lat: place.lat,
+      lng: place.lng,
+      distanceKm: hasBias ? Math.round(haversineDistanceKm(rawLat, rawLng, place.lat, place.lng) * 10) / 10 : null,
+      category: place.category
+    }));
+
+    const seen = new Set();
+    const dedupedNearby = [];
+    for (const item of [...remoteNearby, ...withDist.filter(p => p.distanceKm === null || p.distanceKm <= 65)]) {
+      if (item.distanceKm !== null && item.distanceKm > 65) continue;
+      const k = `${item.lat.toFixed(3)},${item.lng.toFixed(3)}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      dedupedNearby.push(item);
+    }
+    dedupedNearby.sort((a, b) => (a.distanceKm ?? 9999) - (b.distanceKm ?? 9999));
+
+    const roadTrips = withDist
+      .filter(p => (p.distanceKm === null ? p.category === 'getaway' : p.distanceKm > 65 && p.distanceKm <= 650))
+      .sort((a, b) => (a.distanceKm ?? 9999) - (b.distanceKm ?? 9999));
+
+    const fallbackRoadTrips = roadTrips.length > 0
+      ? roadTrips.slice(0, 8)
+      : withDist.filter(p => p.category === 'getaway').slice(0, 8);
+
+    const result = {
+      nearby: dedupedNearby.slice(0, 6),
+      roadTrips: fallbackRoadTrips
+    };
+    destinationCache.set(cacheKey, result);
+    return result;
   }
 };
 

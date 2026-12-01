@@ -6,21 +6,30 @@ import useAuthStore from '../../store/authStore.js';
 import MemberList from '../members/MemberList.jsx';
 import TripTimeline from '../timeline/TripTimeline.jsx';
 import ChatPanel from './ChatPanel.jsx';
+import { getSocket } from '../../services/socket.js';
+
+const QUICK_STATUS_CHIPS = [
+  { type: 'PIT_STOP', label: 'Pit Stop' },
+  { type: 'LOW_FUEL', label: 'Low Fuel' },
+  { type: 'TRAFFIC', label: 'Traffic' },
+  { type: 'ALL_CLEAR', label: 'All Clear' }
+];
 
 const DRAWER_STORAGE_KEY = 'groute_drawer_size';
 
 function getDefaultDrawerSize() {
-  const defaultWidth = typeof window !== 'undefined' && window.innerWidth < 1280 ? 340 : 380;
+  const defaultWidth = typeof window !== 'undefined' && window.innerWidth < 1280 ? 340 : 360;
   return { width: defaultWidth, height: null };
 }
 
-function clampDrawerSize(size) {
+function clampDrawerSize(size, parentHeight = null) {
   if (typeof window === 'undefined') return size;
-  const maxW = Math.max(300, Math.min(640, Math.floor(window.innerWidth * 0.5)));
-  const maxH = Math.max(260, window.innerHeight - 96);
+  const availHeight = parentHeight && parentHeight > 0 ? parentHeight : window.innerHeight;
+  const maxW = Math.max(300, Math.min(460, Math.floor(window.innerWidth * 0.4)));
+  const maxH = Math.max(150, Math.floor(availHeight - 92));
   return {
-    width: Math.min(maxW, Math.max(300, size.width || 380)),
-    height: size.height ? Math.min(maxH, Math.max(260, size.height)) : null
+    width: Math.min(maxW, Math.max(300, size.width || 360)),
+    height: size.height ? Math.min(maxH, Math.max(150, size.height)) : null
   };
 }
 
@@ -28,6 +37,8 @@ export function GroupDrawer() {
   const {
     isDrawerOpen,
     setDrawerOpen,
+    setDrawerResizing,
+    setDesktopDrawerOverlapsControls,
     activeDrawerTab,
     setActiveDrawerTab,
     setBottomSheetHeight,
@@ -43,6 +54,8 @@ export function GroupDrawer() {
     useShallow((s) => ({
       isDrawerOpen: s.isDrawerOpen,
       setDrawerOpen: s.setDrawerOpen,
+      setDrawerResizing: s.setDrawerResizing,
+      setDesktopDrawerOverlapsControls: s.setDesktopDrawerOverlapsControls,
       activeDrawerTab: s.activeDrawerTab,
       setActiveDrawerTab: s.setActiveDrawerTab,
       setBottomSheetHeight: s.setBottomSheetHeight,
@@ -59,6 +72,7 @@ export function GroupDrawer() {
 
   const user = useAuthStore((s) => s.user);
   const [mobileSheetState, setMobileSheetState] = useState('COLLAPSED');
+  const [sentPingType, setSentPingType] = useState(null);
   const [drawerSize, setDrawerSize] = useState(() => {
     try {
       const saved = localStorage.getItem(DRAWER_STORAGE_KEY);
@@ -67,11 +81,15 @@ export function GroupDrawer() {
     return getDefaultDrawerSize();
   });
 
+  const desktopPanelRef = useRef(null);
   const resizeStart = useRef(null);
   const resizeRafRef = useRef(null);
+  const latestDrawerSizeRef = useRef(drawerSize);
   const mobileSheetRef = useRef(null);
   const touchStartY = useRef(null);
+  const touchStartHeightRef = useRef(56);
   const dragOffsetRef = useRef(0);
+  const didDragRef = useRef(false);
   const dragRafRef = useRef(null);
 
   const isSolo = trip?.tripType === 'solo' || trip?.trip_type === 'solo' || !trip?.group_id;
@@ -85,16 +103,45 @@ export function GroupDrawer() {
 
   // Sync desktop --sheet-w CSS var and clamp on window resize
   useEffect(() => {
+    latestDrawerSizeRef.current = drawerSize;
     document.documentElement.style.setProperty('--sheet-w', `${Math.round(drawerSize.width)}px`);
-  }, [drawerSize.width]);
+  }, [drawerSize]);
 
   useEffect(() => {
     const handleResize = () => {
-      setDrawerSize((prev) => clampDrawerSize(prev));
+      const parentHeight = desktopPanelRef.current?.parentElement?.getBoundingClientRect().height || null;
+      setDrawerSize((prev) => {
+        const clamped = clampDrawerSize(prev, parentHeight);
+        latestDrawerSizeRef.current = clamped;
+        return clamped;
+      });
     };
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
+
+  // Track whether desktop drawer extends into the bottom 260px map controls zone
+  useEffect(() => {
+    if (!isDrawerOpen) {
+      setDesktopDrawerOverlapsControls(false);
+      return;
+    }
+    const el = desktopPanelRef.current;
+    if (!el || !el.parentElement) return;
+
+    const checkOverlap = () => {
+      const panelRect = el.getBoundingClientRect();
+      const parentRect = el.parentElement.getBoundingClientRect();
+      const overlaps = panelRect.bottom > parentRect.bottom - 260;
+      setDesktopDrawerOverlapsControls(overlaps);
+    };
+
+    checkOverlap();
+    const observer = new ResizeObserver(checkOverlap);
+    observer.observe(el);
+    observer.observe(el.parentElement);
+    return () => observer.disconnect();
+  }, [isDrawerOpen, drawerSize, activeDrawerTab, setDesktopDrawerOverlapsControls]);
 
   // Auto-collapse bottom sheet on short mobile landscape viewports
   useEffect(() => {
@@ -125,23 +172,29 @@ export function GroupDrawer() {
   }, [mobileSheetState, setBottomSheetHeight]);
 
   const handleTouchStart = (e) => {
+    if (!mobileSheetRef.current) return;
     touchStartY.current = e.touches[0].clientY;
+    touchStartHeightRef.current = mobileSheetRef.current.getBoundingClientRect().height || 56;
     dragOffsetRef.current = 0;
-    if (mobileSheetRef.current) {
-      mobileSheetRef.current.style.transition = 'none';
-    }
+    didDragRef.current = false;
+    mobileSheetRef.current.style.transition = 'none';
   };
 
   const handleTouchMove = (e) => {
     if (touchStartY.current === null || !mobileSheetRef.current) return;
     const rawDelta = e.touches[0].clientY - touchStartY.current;
-    const clamped = Math.max(-140, Math.min(180, rawDelta));
-    dragOffsetRef.current = clamped;
+    dragOffsetRef.current = rawDelta;
+    if (Math.abs(rawDelta) > 8) {
+      didDragRef.current = true;
+    }
+
+    const maxSheetH = Math.max(260, Math.floor(window.innerHeight * 0.72));
+    const nextHeight = Math.max(56, Math.min(maxSheetH, touchStartHeightRef.current - rawDelta));
 
     if (dragRafRef.current) cancelAnimationFrame(dragRafRef.current);
     dragRafRef.current = requestAnimationFrame(() => {
       if (mobileSheetRef.current) {
-        mobileSheetRef.current.style.transform = `translate3d(0, ${clamped}px, 0)`;
+        mobileSheetRef.current.style.height = `${Math.round(nextHeight)}px`;
       }
     });
   };
@@ -152,22 +205,30 @@ export function GroupDrawer() {
       dragRafRef.current = null;
     }
     if (mobileSheetRef.current) {
-      mobileSheetRef.current.style.transition = 'transform 260ms cubic-bezier(0.2, 0, 0, 1), height 260ms cubic-bezier(0.2, 0, 0, 1)';
-      mobileSheetRef.current.style.transform = 'translate3d(0, 0, 0)';
+      const currentH = mobileSheetRef.current.getBoundingClientRect().height || 56;
+      mobileSheetRef.current.style.transition = 'height 260ms cubic-bezier(0.2, 0, 0, 1)';
+      mobileSheetRef.current.style.height = '';
+
+      if (touchStartY.current !== null && didDragRef.current) {
+        const swipeUpDelta = -dragOffsetRef.current; // positive = dragged up
+        const vh = window.innerHeight || 800;
+        if (swipeUpDelta > 40) {
+          if (currentH > vh * 0.52 || mobileSheetState === 'PARTIAL') setMobileSheetState('FULL');
+          else setMobileSheetState('PARTIAL');
+        } else if (swipeUpDelta < -40) {
+          if (currentH < vh * 0.25 || mobileSheetState === 'PARTIAL') setMobileSheetState('COLLAPSED');
+          else setMobileSheetState('PARTIAL');
+        } else {
+          // Snap to nearest detent by current height
+          if (currentH < vh * 0.22) setMobileSheetState('COLLAPSED');
+          else if (currentH > vh * 0.54) setMobileSheetState('FULL');
+          else setMobileSheetState('PARTIAL');
+        }
+      }
     }
 
-    if (touchStartY.current === null) return;
-    const deltaY = -dragOffsetRef.current;
     touchStartY.current = null;
     dragOffsetRef.current = 0;
-
-    if (deltaY > 40) {
-      if (mobileSheetState === 'COLLAPSED') setMobileSheetState('PARTIAL');
-      else if (mobileSheetState === 'PARTIAL') setMobileSheetState('FULL');
-    } else if (deltaY < -40) {
-      if (mobileSheetState === 'FULL') setMobileSheetState('PARTIAL');
-      else if (mobileSheetState === 'PARTIAL') setMobileSheetState('COLLAPSED');
-    }
   };
 
   const travelers = selectTravelers(
@@ -183,22 +244,40 @@ export function GroupDrawer() {
   const onlineCount = travelers.filter(t => t.isOnline).length;
 
   const cycleMobileSheet = () => {
+    if (didDragRef.current) {
+      didDragRef.current = false;
+      return;
+    }
     if (mobileSheetState === 'COLLAPSED') setMobileSheetState('PARTIAL');
     else if (mobileSheetState === 'PARTIAL') setMobileSheetState('FULL');
     else setMobileSheetState('COLLAPSED');
   };
 
-  // Supports 'width', 'height', 'corner-bl', 'corner-br', 'corner-tl'
+  const handleQuickStatusPing = (statusType) => {
+    if (!trip?.id) return;
+    getSocket().emit('trip:status_ping', { tripId: trip.id, statusType });
+    setSentPingType(statusType);
+    setTimeout(() => setSentPingType(null), 1500);
+  };
+
+  // Supports 'width' (left edge), 'height' (bottom edge), 'corner-bl', 'corner-br'
   const startResize = (event, direction) => {
     event.preventDefault();
     event.stopPropagation();
+    const panelRect = desktopPanelRef.current?.getBoundingClientRect();
+    const parentRect = desktopPanelRef.current?.parentElement?.getBoundingClientRect();
+    const measuredWidth = panelRect?.width ? Math.round(panelRect.width) : drawerSize.width;
+    const measuredHeight = panelRect?.height ? Math.round(panelRect.height) : (drawerSize.height || Math.max(260, window.innerHeight - 92));
+
     resizeStart.current = {
       direction,
       x: event.clientX,
       y: event.clientY,
-      width: drawerSize.width,
-      height: drawerSize.height || Math.max(260, window.innerHeight - 96)
+      width: measuredWidth,
+      height: measuredHeight,
+      parentHeight: parentRect?.height || null
     };
+    setDrawerResizing(true);
     event.currentTarget.setPointerCapture(event.pointerId);
   };
 
@@ -213,20 +292,18 @@ export function GroupDrawer() {
     resizeRafRef.current = requestAnimationFrame(() => {
       const next = { width: start.width, height: start.height };
       const dx = start.x - clientX; // dragging left increases width of right-anchored panel
-      const dy = clientY - start.y;
+      const dy = clientY - start.y; // dragging down increases height of top-anchored panel
 
       if (start.direction === 'width' || start.direction === 'corner-bl') {
         next.width = start.width + dx;
-      }
-      if (start.direction === 'corner-tl') {
-        next.width = start.width + dx;
-        next.height = start.height - dy;
       }
       if (start.direction === 'height' || start.direction === 'corner-bl' || start.direction === 'corner-br') {
         next.height = start.height + dy;
       }
 
-      setDrawerSize(clampDrawerSize(next));
+      const clamped = clampDrawerSize(next, start.parentHeight);
+      latestDrawerSizeRef.current = clamped;
+      setDrawerSize(clamped);
     });
   };
 
@@ -238,9 +315,14 @@ export function GroupDrawer() {
       resizeRafRef.current = null;
     }
     resizeStart.current = null;
+    setDrawerResizing(false);
     try {
-      localStorage.setItem(DRAWER_STORAGE_KEY, JSON.stringify(drawerSize));
+      localStorage.setItem(DRAWER_STORAGE_KEY, JSON.stringify(latestDrawerSizeRef.current));
     } catch {}
+  };
+
+  const stopMapLeak = (event) => {
+    event.stopPropagation();
   };
 
   const resetDrawerSize = (event) => {
@@ -272,14 +354,15 @@ export function GroupDrawer() {
 
   return (
     <>
-      {/* 1. DESKTOP CORNER-RESIZABLE FLOATING PANEL */}
+      {/* 1. DESKTOP CONTENT-FIT & CORNER-RESIZABLE FLOATING PANEL */}
       {isDrawerOpen && (
         <div
+          ref={desktopPanelRef}
           style={{
             width: `${drawerSize.width}px`,
-            ...(drawerSize.height ? { height: `${drawerSize.height}px`, bottom: 'auto' } : {})
+            ...(drawerSize.height ? { height: `${drawerSize.height}px` } : {})
           }}
-          className="hidden md:flex absolute top-[76px] right-4 bottom-4 z-40 max-w-[calc(100vw-2rem)] min-w-[300px] min-h-[260px] flex-col bg-white rounded-2xl shadow-gmap overflow-visible pointer-events-auto select-none"
+          className="hidden md:flex absolute top-[76px] right-4 z-40 max-w-[calc(100vw-2rem)] min-w-[300px] h-auto max-h-[calc(100dvh-7rem)] min-h-[150px] flex-col bg-white rounded-2xl shadow-gmap overflow-visible pointer-events-auto select-none"
         >
           {/* Left Edge Width Handle */}
           <button
@@ -287,22 +370,28 @@ export function GroupDrawer() {
             onPointerDown={(e) => startResize(e, 'width')}
             onPointerMove={resizeDrawer}
             onPointerUp={stopResize}
+            onPointerCancel={stopResize}
+            onMouseDown={stopMapLeak}
+            onWheel={stopMapLeak}
             onDoubleClick={resetDrawerSize}
-            className="hidden md:flex absolute top-1/2 -left-3 z-10 w-6 h-12 -translate-y-1/2 rounded-full bg-white border border-[#E8EAED] shadow-gmap-sm text-[#80868B] hover:text-[#1A73E8] items-center justify-center cursor-ew-resize"
+            className="hidden md:flex absolute top-1/2 -left-2.5 z-10 w-5 h-12 -translate-y-1/2 rounded-full bg-white border border-[#E8EAED] shadow-gmap-sm text-[#80868B] hover:text-[#1A73E8] items-center justify-center cursor-ew-resize"
             title="Drag to resize width (double-click to reset)"
             aria-label="Resize panel width"
           >
             <GripVertical className="w-3.5 h-3.5" strokeWidth={1.75} />
           </button>
 
-          {/* Top Edge Height Handle */}
+          {/* Bottom Edge Height Handle */}
           <button
             type="button"
             onPointerDown={(e) => startResize(e, 'height')}
             onPointerMove={resizeDrawer}
             onPointerUp={stopResize}
+            onPointerCancel={stopResize}
+            onMouseDown={stopMapLeak}
+            onWheel={stopMapLeak}
             onDoubleClick={resetDrawerSize}
-            className="hidden md:flex absolute -top-3 left-1/2 z-10 w-12 h-6 -translate-x-1/2 rounded-full bg-white border border-[#E8EAED] shadow-gmap-sm text-[#80868B] hover:text-[#1A73E8] items-center justify-center cursor-ns-resize"
+            className="hidden md:flex absolute -bottom-2.5 left-1/2 z-10 w-12 h-5 -translate-x-1/2 rounded-full bg-white border border-[#E8EAED] shadow-gmap-sm text-[#80868B] hover:text-[#1A73E8] items-center justify-center cursor-ns-resize"
             title="Drag to resize height (double-click to reset)"
             aria-label="Resize panel height"
           >
@@ -314,12 +403,15 @@ export function GroupDrawer() {
             onPointerDown={(e) => startResize(e, 'corner-bl')}
             onPointerMove={resizeDrawer}
             onPointerUp={stopResize}
+            onPointerCancel={stopResize}
+            onMouseDown={stopMapLeak}
+            onWheel={stopMapLeak}
             onDoubleClick={resetDrawerSize}
             title="Drag corner to resize (double-click to reset)"
-            className="hidden md:flex absolute -bottom-1 -left-1 z-20 w-5 h-5 items-end justify-start p-1 cursor-nesw-resize text-[#80868B] hover:text-[#1A73E8]"
+            className="hidden md:flex absolute -bottom-2 -left-2 z-20 w-7 h-7 items-end justify-start p-1.5 cursor-nesw-resize text-[#80868B] hover:text-[#1A73E8]"
           >
-            <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-              <path d="M1 3V9H7" />
+            <svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+              <path d="M1.5 3.5V9.5H7.5" />
             </svg>
           </div>
 
@@ -328,19 +420,12 @@ export function GroupDrawer() {
             onPointerDown={(e) => startResize(e, 'corner-br')}
             onPointerMove={resizeDrawer}
             onPointerUp={stopResize}
+            onPointerCancel={stopResize}
+            onMouseDown={stopMapLeak}
+            onWheel={stopMapLeak}
             onDoubleClick={resetDrawerSize}
             title="Drag corner to resize height (double-click to reset)"
-            className="hidden md:block absolute -bottom-1 -right-1 z-20 w-4 h-4 cursor-nwse-resize"
-          />
-
-          {/* Top-Left Diagonal Corner Hit Zone */}
-          <div
-            onPointerDown={(e) => startResize(e, 'corner-tl')}
-            onPointerMove={resizeDrawer}
-            onPointerUp={stopResize}
-            onDoubleClick={resetDrawerSize}
-            title="Drag corner to resize (double-click to reset)"
-            className="hidden md:block absolute -top-1 -left-1 z-20 w-4 h-4 cursor-nwse-resize"
+            className="hidden md:block absolute -bottom-2 -right-2 z-20 w-6 h-6 cursor-nwse-resize"
           />
 
           {/* Header with Google Maps bottom-bar tabs */}
@@ -403,10 +488,32 @@ export function GroupDrawer() {
                 );
               })}
             </div>
+
+            {!isSolo && trip?.status === 'ACTIVE' && (
+              <div className="px-3 py-2 border-t border-[#E8EAED] bg-[#F8F9FA] flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                {QUICK_STATUS_CHIPS.map((chip) => {
+                  const justSent = sentPingType === chip.type;
+                  return (
+                    <button
+                      key={chip.type}
+                      type="button"
+                      onClick={() => handleQuickStatusPing(chip.type)}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap border transition-colors touch-manipulation ${
+                        justSent
+                          ? 'bg-[#E6F4EA] text-[#188038] border-[#CEEAD6]'
+                          : 'bg-white text-[#5F6368] border-[#DADCE0] hover:bg-[#E8F0FE] hover:text-[#1A73E8] hover:border-[#D2E3FC]'
+                      }`}
+                    >
+                      {justSent ? 'Sent' : chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           {/* Tab Content */}
-          <div className="flex-1 overflow-hidden relative rounded-b-2xl">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain relative rounded-b-2xl">
             {renderContent()}
           </div>
         </div>
@@ -415,10 +522,10 @@ export function GroupDrawer() {
       {/* 2. MOBILE 3-STATE EXPANDABLE BOTTOM SHEET */}
       <div
         ref={mobileSheetRef}
-        style={{ willChange: 'transform', transition: 'transform 260ms cubic-bezier(0.2, 0, 0, 1), height 260ms cubic-bezier(0.2, 0, 0, 1)' }}
+        style={{ transition: 'height 260ms cubic-bezier(0.2, 0, 0, 1)' }}
         className={`md:hidden fixed inset-x-0 bottom-0 z-40 bg-white border-t border-[#E8EAED] rounded-t-2xl shadow-gmap pointer-events-auto flex flex-col pb-[env(safe-area-inset-bottom,0px)] ${
           mobileSheetState === 'FULL'
-            ? 'h-[65dvh]'
+            ? 'h-[68dvh]'
             : mobileSheetState === 'PARTIAL'
             ? 'h-[40dvh]'
             : 'h-14'
@@ -429,6 +536,7 @@ export function GroupDrawer() {
           onTouchStart={handleTouchStart}
           onTouchMove={handleTouchMove}
           onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchEnd}
           className="min-h-[56px] px-4 pt-3 pb-2 flex items-center justify-between cursor-pointer shrink-0 bg-white rounded-t-2xl relative touch-none"
         >
           <div className="w-8 h-1 bg-[#DADCE0] rounded-full absolute top-2 left-1/2 -translate-x-1/2" />
@@ -465,25 +573,49 @@ export function GroupDrawer() {
         </div>
 
         {mobileSheetState !== 'COLLAPSED' && (
-          <div className="flex items-center px-2 border-b border-[#E8EAED] shrink-0">
-            {tabs.map((tab) => {
-              const active = activeDrawerTab === tab.key;
-              return (
-                <button
-                  key={tab.key}
-                  type="button"
-                  onClick={() => setActiveDrawerTab(tab.key)}
-                  className={`flex-1 min-h-[40px] py-2 text-xs font-medium text-center border-b-2 transition-colors ${
-                    active
-                      ? 'border-[#1A73E8] text-[#1A73E8]'
-                      : 'border-transparent text-[#5F6368]'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
+          <>
+            <div className="flex items-center px-2 border-b border-[#E8EAED] shrink-0">
+              {tabs.map((tab) => {
+                const active = activeDrawerTab === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setActiveDrawerTab(tab.key)}
+                    className={`flex-1 min-h-[40px] py-2 text-xs font-medium text-center border-b-2 transition-colors ${
+                      active
+                        ? 'border-[#1A73E8] text-[#1A73E8]'
+                        : 'border-transparent text-[#5F6368]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {!isSolo && trip?.status === 'ACTIVE' && (
+              <div className="px-3 py-2 border-b border-[#E8EAED] bg-[#F8F9FA] flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
+                {QUICK_STATUS_CHIPS.map((chip) => {
+                  const justSent = sentPingType === chip.type;
+                  return (
+                    <button
+                      key={chip.type}
+                      type="button"
+                      onClick={() => handleQuickStatusPing(chip.type)}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap border transition-colors touch-manipulation ${
+                        justSent
+                          ? 'bg-[#E6F4EA] text-[#188038] border-[#CEEAD6]'
+                          : 'bg-white text-[#5F6368] border-[#DADCE0] hover:bg-[#E8F0FE] hover:text-[#1A73E8]'
+                      }`}
+                    >
+                      {justSent ? 'Sent' : chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </>
         )}
 
         {mobileSheetState !== 'COLLAPSED' && (

@@ -5,8 +5,8 @@ import useAuthStore from '../../store/authStore.js';
 import MonogramAvatar from '../common/MonogramAvatar.jsx';
 import LiveEtaText from '../common/LiveEtaText.jsx';
 
-const MemberRow = React.memo(function MemberRow({ traveler, isSelected, gpsWarning, onFocus }) {
-  const isLeader = traveler.isLeader;
+const MemberRow = React.memo(function MemberRow({ traveler, isSelected, isSolo, gpsWarning, onFocus }) {
+  const isLeader = !isSolo && traveler.isLeader;
   const isArrived = traveler.status === 'ARRIVED';
   const isStopped = traveler.status === 'STOPPED' || traveler.status === 'POSSIBLE_STOP';
   const isSplit = traveler.status === 'SPLIT' || traveler.status === 'FALLING_BEHIND';
@@ -50,16 +50,18 @@ const MemberRow = React.memo(function MemberRow({ traveler, isSelected, gpsWarni
     if (traveler.stopDurationText) statusParts.push(traveler.stopDurationText);
     if (traveler.stoppedLocationName) statusParts.push(traveler.stoppedLocationName);
   } else {
+    const isStandby = !isOffRoute && !isSplit && (traveler.speed === null || traveler.speed === undefined || traveler.speed < 2);
     if (isOffRoute) statusParts.push('Off route');
     else if (isSplit) statusParts.push('Behind');
+    else if (isStandby) statusParts.push('Ready');
     else statusParts.push('Moving');
 
-    if (traveler.speed !== null && traveler.speed !== undefined) {
+    if (!isStandby && traveler.speed !== null && traveler.speed !== undefined) {
       statusParts.push(`${Math.round(traveler.speed)} km/h`);
     }
     if (isLeader) {
       statusParts.push('Leader');
-    } else if (traveler.relativePositionText && traveler.relativePositionText !== 'With group') {
+    } else if (!isSolo && traveler.relativePositionText && traveler.relativePositionText !== 'With group') {
       statusParts.push(traveler.relativePositionText);
     }
   }
@@ -148,6 +150,7 @@ export function MemberList() {
   const {
     members,
     liveLocations,
+    trip,
     tripDestination,
     selectedMemberId,
     focusMember,
@@ -158,6 +161,7 @@ export function MemberList() {
     useShallow((s) => ({
       members: s.members,
       liveLocations: s.liveLocations,
+      trip: s.trip,
       tripDestination: s.trip?.destination,
       selectedMemberId: s.selectedMemberId,
       focusMember: s.focusMember,
@@ -167,6 +171,7 @@ export function MemberList() {
     }))
   );
 
+  const isSolo = trip?.tripType === 'solo' || trip?.trip_type === 'solo' || !trip?.group_id;
   const currentUserId = useAuthStore((s) => s.user?.id);
 
   const travelers = useMemo(
@@ -183,13 +188,14 @@ export function MemberList() {
   );
 
   return (
-    <div className="flex flex-col h-full overflow-hidden bg-white">
-      <div className="flex-1 overflow-y-auto overscroll-contain divide-y divide-[#E8EAED]">
+    <div className="flex flex-col max-h-full overflow-hidden bg-white">
+      <div className="overflow-y-auto overscroll-contain divide-y divide-[#E8EAED]">
         {travelers.map((traveler) => (
           <MemberRow
             key={traveler.id}
             traveler={traveler}
             isSelected={selectedMemberId === traveler.id}
+            isSolo={isSolo}
             gpsWarning={gpsWarning}
             onFocus={focusMember}
           />

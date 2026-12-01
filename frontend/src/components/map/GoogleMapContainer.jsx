@@ -16,6 +16,18 @@ L.Icon.Default.mergeOptions({
   shadowUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
 });
 
+// ─── HTML Sanitization for Leaflet divIcon strings ────────────
+
+export function escapeHtml(str) {
+  if (str === null || str === undefined) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 // ─── Custom Marker Icons ──────────────────────────────────────
 
 function createTravelerIcon(traveler) {
@@ -31,7 +43,7 @@ function createTravelerIcon(traveler) {
   if (isArrived) borderColor = '#188038';
   if (isOffRoute) borderColor = '#D93025';
 
-  const initials = getInitials(traveler.name);
+  const initials = escapeHtml(getInitials(traveler.name));
   const palette = getAvatarPalette(traveler.name);
 
   return L.divIcon({
@@ -339,11 +351,11 @@ function TravelerMarkersLayer({ visible, travelers, selectedMemberId, focusMembe
 
 // ─── Route Fetcher (OSRM — free, follows real roads) ─────────
 
-function useOSRMRoute(origin, destination) {
+function useOSRMRoute(origin, destination, skip = false) {
   const [routeCoords, setRouteCoords] = useState(null);
 
   useEffect(() => {
-    if (!origin || !destination) return;
+    if (skip || !origin || !destination) return;
 
     const oLat = Number(origin.lat);
     const oLng = Number(origin.lng);
@@ -352,10 +364,11 @@ function useOSRMRoute(origin, destination) {
 
     if (!oLat || !dLat) return;
 
+    const controller = new AbortController();
     // OSRM uses lng,lat format
     const url = `https://router.project-osrm.org/route/v1/driving/${oLng},${oLat};${dLng},${dLat}?overview=full&geometries=geojson`;
 
-    fetch(url)
+    fetch(url, { signal: controller.signal })
       .then(res => res.json())
       .then(data => {
         if (data.code === 'Ok' && data.routes?.[0]?.geometry?.coordinates) {
@@ -366,9 +379,13 @@ function useOSRMRoute(origin, destination) {
         }
       })
       .catch(err => {
-        console.warn('[OSRMRoute] Failed to fetch road route:', err);
+        if (err.name !== 'AbortError') {
+          console.warn('[OSRMRoute] Failed to fetch road route:', err);
+        }
       });
-  }, [origin?.lat, origin?.lng, destination?.lat, destination?.lng]);
+
+    return () => controller.abort();
+  }, [skip, origin?.lat, origin?.lng, destination?.lat, destination?.lng]);
 
   return routeCoords;
 }
@@ -450,11 +467,32 @@ export function GoogleMapContainer(props = {}) {
   const origin = trip?.origin_lat ? { lat: trip.origin_lat, lng: trip.origin_lng } : null;
   const destination = trip?.destination_lat ? { lat: trip.destination_lat, lng: trip.destination_lng } : null;
 
-  // Fetch REAL road route geometry from OSRM (free, no key needed)
-  const osrmRoute = useOSRMRoute(origin, destination);
+  // Parse persisted route_polyline first; only fetch OSRM if missing/invalid
+  const parsedPolyline = useMemo(() => {
+    if (!trip?.route_polyline || typeof trip.route_polyline !== 'string') return null;
+    try {
+      const arr = JSON.parse(trip.route_polyline);
+      if (Array.isArray(arr) && arr.length >= 2) {
+        const valid = arr
+          .map(pt => Array.isArray(pt) && pt.length >= 2 ? [Number(pt[0]), Number(pt[1])] : null)
+          .filter(pt => pt && Number.isFinite(pt[0]) && Number.isFinite(pt[1]));
+        if (valid.length >= 2) return valid;
+      }
+    } catch {}
+    return null;
+  }, [trip?.route_polyline]);
 
-  // Use OSRM road geometry if available, else draw a straight line fallback
-  const routeCoords = osrmRoute || (origin && destination ? [[Number(origin.lat), Number(origin.lng)], [Number(destination.lat), Number(destination.lng)]] : []);
+  useEffect(() => {
+    if (parsedPolyline) {
+      useTripStore.getState().setRouteCoords(parsedPolyline);
+    }
+  }, [parsedPolyline]);
+
+  // Fetch REAL road route geometry from OSRM only if trip.route_polyline is absent
+  const osrmRoute = useOSRMRoute(origin, destination, Boolean(parsedPolyline));
+
+  // Use parsed polyline or OSRM road geometry, else straight line fallback
+  const routeCoords = parsedPolyline || osrmRoute || (origin && destination ? [[Number(origin.lat), Number(origin.lng)], [Number(destination.lat), Number(destination.lng)]] : []);
 
   // Initial center & zoom
   const center = useMemo(() => {
@@ -496,13 +534,14 @@ export function GoogleMapContainer(props = {}) {
       <MapContainer
         center={center}
         zoom={7}
+        preferCanvas={true}
         style={{ width: '100%', height: '100%' }}
         zoomControl={false}
         attributionControl={false}
-        zoomSnap={0.25}
-        zoomDelta={0.5}
-        wheelPxPerZoomLevel={120}
-        wheelDebounceTime={60}
+        zoomSnap={0.5}
+        zoomDelta={2}
+        wheelPxPerZoomLevel={35}
+        wheelDebounceTime={30}
         zoomAnimation={true}
         markerZoomAnimation={true}
         inertia={true}
@@ -589,8 +628,8 @@ export function GoogleMapContainer(props = {}) {
           >
             <Popup>
               <div style={{ fontFamily: 'system-ui', fontSize: '13px' }}>
-                <strong>🟢 Origin</strong><br/>
-                {trip?.origin || 'Connaught Place, New Delhi'}
+                <strong>Origin</strong><br/>
+                {trip?.origin || 'Trip Start'}
               </div>
             </Popup>
           </Marker>
@@ -604,8 +643,8 @@ export function GoogleMapContainer(props = {}) {
           >
             <Popup>
               <div style={{ fontFamily: 'system-ui', fontSize: '13px' }}>
-                <strong>🏁 Destination</strong><br/>
-                {trip?.destination || 'Mall Road, Manali'}
+                <strong>Destination</strong><br/>
+                {trip?.destination || 'Trip Destination'}
               </div>
             </Popup>
           </Marker>
@@ -652,7 +691,7 @@ export function GoogleMapContainer(props = {}) {
           >
             <Popup>
               <div style={{ fontFamily: 'system-ui', fontSize: '12px' }}>
-                <strong>🛑 Stop</strong><br/>
+                <strong>Stop</strong><br/>
                 {stop.location_name || 'Rest Point'}
               </div>
             </Popup>

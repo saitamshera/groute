@@ -111,6 +111,11 @@ export function TopTripBar({ onStartTrip, onEndTrip }) {
           <span className="font-display text-xs xs:text-sm font-semibold text-[#202124] truncate">
             {trip.origin} → {trip.destination}
           </span>
+          {trip.status === 'PLANNED' && (
+            <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-[#FEF7E0] text-[#E37400] shrink-0">
+              Preview Mode · Not started
+            </span>
+          )}
           {offlineQueueCount > 0 && (
             <span
               title={`${offlineQueueCount} unsent location ping(s) saved locally`}
@@ -186,10 +191,10 @@ export function TopTripBar({ onStartTrip, onEndTrip }) {
           <button
             type="button"
             onClick={onStartTrip}
-            className="flex items-center gap-1 h-9 px-3 sm:px-3.5 rounded-full bg-[#1A73E8] hover:bg-[#1557D0] text-white font-medium text-xs active:scale-[0.98] transition-all touch-manipulation shrink-0"
+            className="flex items-center gap-1 h-9 px-3 sm:px-3.5 rounded-full bg-[#1A73E8] hover:bg-[#1557D0] text-white font-medium text-xs shadow-gmap-sm active:scale-[0.98] transition-all touch-manipulation shrink-0"
           >
             <Play className="w-3.5 h-3.5" strokeWidth={1.75} />
-            <span>Start</span>
+            <span>Start Journey</span>
           </button>
         )}
 

@@ -15,7 +15,11 @@ export function ChatPanel() {
   );
   const user = useAuthStore((s) => s.user);
   const [draft, setDraft] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(80);
   const endRef = useRef(null);
+  const visibleMessages = chatMessages.length > visibleLimit
+    ? chatMessages.slice(chatMessages.length - visibleLimit)
+    : chatMessages;
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -40,20 +44,31 @@ export function ChatPanel() {
   };
 
   return (
-    <div className="h-full flex flex-col bg-white">
+    <div className="flex flex-col max-h-full bg-white">
       <div className="px-4 py-2.5 border-b border-[#E8EAED] bg-[#F8F9FA] flex items-center gap-2 shrink-0">
         <MessageCircle className="w-4 h-4 text-[#1A73E8]" strokeWidth={1.75} />
         <p className="text-xs font-medium text-[#5F6368]">Live trip chat</p>
       </div>
-      <div className="flex-1 overflow-y-auto overscroll-contain p-3 space-y-2">
+      <div className="flex-1 min-h-0 max-h-[340px] overflow-y-auto overscroll-contain p-3 space-y-2">
         {chatMessages.length === 0 && (
-          <div className="h-full flex flex-col items-center justify-center text-center text-[#9aa0a6] px-8">
+          <div className="py-6 flex flex-col items-center justify-center text-center text-[#9aa0a6] px-8">
             <MessageCircle className="w-8 h-8 mb-2 text-[#dadce0]" strokeWidth={1.75} />
             <p className="text-xs font-semibold">Start the conversation</p>
             <p className="text-[10px] mt-1">Coordinate your next stop with the group.</p>
           </div>
         )}
-        {chatMessages.map((message) => {
+        {chatMessages.length > visibleLimit && (
+          <div className="text-center pb-1">
+            <button
+              type="button"
+              onClick={() => setVisibleLimit((n) => n + 80)}
+              className="px-3 py-1 rounded-full text-[11px] font-medium text-[#1A73E8] hover:bg-[#E8F0FE] transition-colors"
+            >
+              Load earlier messages ({chatMessages.length - visibleLimit} older)
+            </button>
+          </div>
+        )}
+        {visibleMessages.map((message) => {
           const isMine = message.userId === user?.id;
           return (
             <div key={message.id} className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}>

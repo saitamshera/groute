@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { z } from 'zod';
 import db from '../models/db.js';
+import { kickUserFromGroupTrips } from '../sockets/socketHandler.js';
 
 export const createGroupSchema = z.object({
   body: z.object({
@@ -157,8 +158,7 @@ export const groupController = {
           email: user ? user.email : '',
           profile_image: user ? user.profile_image : '',
           role: gm.role,
-          joined_at: gm.joined_at,
-          isOnline: true // Active in group
+          joined_at: gm.joined_at
         };
       });
 
@@ -197,6 +197,7 @@ export const groupController = {
       }
 
       db.tables.delete('group_members', m => m.group_id === groupId && m.user_id === userId);
+      kickUserFromGroupTrips(req.app?.get?.('io'), groupId, userId);
 
       return res.json({ message: 'Member removed successfully.' });
     } catch (err) {

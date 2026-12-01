@@ -10,12 +10,14 @@ export function useGeolocation(tripId) {
   const lastSentTimeRef = useRef(0);
   const watchIdRef = useRef(null);
 
-  const { trip, isSharingLocation, setGpsWarning } = useTripStore();
-  const { user } = useAuthStore();
+  const tripStatus = useTripStore((s) => s.trip?.status);
+  const isSharingLocation = useTripStore((s) => s.isSharingLocation);
+  const userId = useAuthStore((s) => s.user?.id);
 
   useEffect(() => {
+    const setGpsWarning = useTripStore.getState().setGpsWarning;
     // Only track if trip is ACTIVE and user has sharing enabled
-    const shouldTrack = trip && trip.status === 'ACTIVE' && isSharingLocation && user;
+    const shouldTrack = tripStatus === 'ACTIVE' && isSharingLocation && Boolean(userId);
 
     if (!shouldTrack) {
       if (watchIdRef.current !== null) {
@@ -125,17 +127,57 @@ export function useGeolocation(tripId) {
     setGpsStatus('tracking');
     watchIdRef.current = navigator.geolocation.watchPosition(handleSuccess, handleError, options);
 
+    // Screen Wake Lock to prevent mobile browsers from killing GPS when screen dims
+    let isUnmounted = false;
+    let wakeLockSentinel = null;
+    const acquireWakeLock = async () => {
+      try {
+        if (typeof navigator !== 'undefined' && 'wakeLock' in navigator && document.visibilityState === 'visible') {
+          const sentinel = await navigator.wakeLock.request('screen');
+          if (isUnmounted) {
+            sentinel.release().catch(() => {});
+            return;
+          }
+          sentinel.addEventListener('release', () => {
+            if (wakeLockSentinel === sentinel) {
+              wakeLockSentinel = null;
+            }
+          });
+          wakeLockSentinel = sentinel;
+        }
+      } catch {
+        // Wake Lock not supported or denied (safe fallback)
+      }
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible' && !wakeLockSentinel) {
+        acquireWakeLock();
+      }
+    };
+    acquireWakeLock();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+
     return () => {
+      isUnmounted = true;
       if (watchIdRef.current !== null) {
         navigator.geolocation.clearWatch(watchIdRef.current);
         watchIdRef.current = null;
+      }
+      if (wakeLockSentinel) {
+        wakeLockSentinel.release().catch(() => {});
+        wakeLockSentinel = null;
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
       socket.off('connect', handleSocketConnect);
       if (typeof window !== 'undefined') {
         window.removeEventListener('online', handleBrowserOnline);
       }
     };
-  }, [tripId, trip?.status, isSharingLocation, user?.id]);
+  }, [tripId, tripStatus, isSharingLocation, userId]);
 
   return { gpsStatus, gpsError };
 }

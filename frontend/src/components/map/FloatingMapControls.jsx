@@ -27,7 +27,9 @@ export function FloatingMapControls({ showSimPanel, setShowSimPanel }) {
     liveLocations,
     layerVisibility,
     toggleLayer,
-    isDrawerOpen
+    isDrawerOpen,
+    isDrawerResizing,
+    desktopDrawerOverlapsControls
   } = useTripStore(
     useShallow((s) => ({
       fitConvoy: s.fitConvoy,
@@ -37,7 +39,9 @@ export function FloatingMapControls({ showSimPanel, setShowSimPanel }) {
       liveLocations: s.liveLocations,
       layerVisibility: s.layerVisibility,
       toggleLayer: s.toggleLayer,
-      isDrawerOpen: s.isDrawerOpen
+      isDrawerOpen: s.isDrawerOpen,
+      isDrawerResizing: s.isDrawerResizing,
+      desktopDrawerOverlapsControls: s.desktopDrawerOverlapsControls
     }))
   );
   const userId = useAuthStore((s) => s.user?.id);
@@ -60,8 +64,10 @@ export function FloatingMapControls({ showSimPanel, setShowSimPanel }) {
 
   return (
     <div
-      className={`absolute bottom-[calc(var(--sheet-h,56px)+12px)] md:bottom-6 z-20 flex flex-col items-end gap-2.5 pointer-events-auto transition-all duration-150 ${
-        isDrawerOpen ? 'right-3 md:right-[calc(var(--sheet-w,380px)+28px)]' : 'right-3 md:right-4'
+      className={`absolute bottom-[calc(var(--sheet-h,56px)+12px)] md:bottom-6 z-20 flex flex-col items-end gap-2.5 pointer-events-auto ${
+        isDrawerResizing ? 'transition-none' : 'transition-all duration-150'
+      } ${
+        isDrawerOpen && desktopDrawerOverlapsControls ? 'right-3 md:right-[calc(var(--sheet-w,380px)+28px)]' : 'right-3 md:right-4'
       }`}
     >
       {/* Layer Visibility Menu Popup */}
@@ -157,7 +163,7 @@ export function FloatingMapControls({ showSimPanel, setShowSimPanel }) {
       <div className="bg-white shadow-gmap rounded-full overflow-hidden flex flex-col">
         <button
           type="button"
-          onClick={() => (mapInstance ? mapInstance.zoomIn(1, { animate: true }) : zoomMap(1))}
+          onClick={() => (mapInstance ? mapInstance.zoomIn(2, { animate: true }) : zoomMap(2))}
           title="Zoom In"
           aria-label="Zoom In"
           className="w-10 h-10 flex items-center justify-center text-[#5F6368] hover:bg-[#F8F9FA] hover:text-[#202124] border-b border-[#E8EAED] transition-colors"
@@ -166,7 +172,7 @@ export function FloatingMapControls({ showSimPanel, setShowSimPanel }) {
         </button>
         <button
           type="button"
-          onClick={() => (mapInstance ? mapInstance.zoomOut(1, { animate: true }) : zoomMap(-1))}
+          onClick={() => (mapInstance ? mapInstance.zoomOut(2, { animate: true }) : zoomMap(-2))}
           title="Zoom Out"
           aria-label="Zoom Out"
           className="w-10 h-10 flex items-center justify-center text-[#5F6368] hover:bg-[#F8F9FA] hover:text-[#202124] transition-colors"
