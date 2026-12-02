@@ -306,16 +306,26 @@ export function setupSockets(io) {
     socket.on('leave_trip', handleLeaveTrip);
     socket.on('trip:leave', handleLeaveTrip);
 
-    const handleChatSend = ({ tripId, text, clientTempId } = {}) => {
+    const handleChatSend = ({ tripId, text, clientTempId } = {}, acknowledge) => {
+      const respond = (result) => {
+        if (typeof acknowledge === 'function') acknowledge(result);
+      };
+
       if (!rateLimiter.consume('chat', 2, 1000)) {
-        socket.emit('error', { message: 'Chat rate limit exceeded. Please slow down.' });
+        const error = 'Chat rate limit exceeded. Please slow down.';
+        socket.emit('error', { message: error });
+        respond({ ok: false, error });
         return;
       }
       const cleanText = typeof text === 'string' ? text.trim() : '';
-      if (!tripId || !getAuthorizedTrip(socket, tripId) || !cleanText) {
-        if (tripId && !getAuthorizedTrip(socket, tripId)) {
-          socket.emit('error', { message: 'Unauthorized chat message.' });
-        }
+      if (!tripId || !cleanText) {
+        respond({ ok: false, error: 'A trip and message are required.' });
+        return;
+      }
+      if (!getAuthorizedTrip(socket, tripId)) {
+        const error = 'Unauthorized chat message.';
+        socket.emit('error', { message: error });
+        respond({ ok: false, error });
         return;
       }
 
@@ -329,14 +339,16 @@ export function setupSockets(io) {
       };
       db.tables.insert('chat_messages', message);
 
-      io.to(`trip:${tripId}`).emit('chat:message', {
+      const deliveredMessage = {
         id: message.id,
         clientTempId: typeof clientTempId === 'string' ? clientTempId : undefined,
         userId: user.id,
         userName: user.name,
         text: message.text,
         createdAt: message.created_at
-      });
+      };
+      io.to(`trip:${tripId}`).emit('chat:message', deliveredMessage);
+      respond({ ok: true, message: deliveredMessage });
     };
 
     socket.on('chat:send', handleChatSend);

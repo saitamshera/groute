@@ -15,6 +15,7 @@ export function ChatPanel() {
   );
   const user = useAuthStore((s) => s.user);
   const [draft, setDraft] = useState('');
+  const [sendError, setSendError] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(80);
   const endRef = useRef(null);
   const visibleMessages = chatMessages.length > visibleLimit
@@ -29,17 +30,47 @@ export function ChatPanel() {
     event.preventDefault();
     const text = draft.trim();
     if (!text || !tripId) return;
+    const socket = getSocket();
+    if (!socket.connected) {
+      setSendError('Chat is reconnecting. Please try again.');
+      return;
+    }
+
     const clientTempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const createdAt = new Date().toISOString();
     addChatMessage({
       id: clientTempId,
       clientTempId,
       userId: user?.id,
       userName: user?.name || 'You',
       text,
-      createdAt: new Date().toISOString(),
+      createdAt,
       pending: true
     });
-    getSocket().emit('chat:send', { tripId, text, clientTempId });
+    setSendError('');
+    socket.timeout(5000).emit('chat:send', { tripId, text, clientTempId }, (timeoutError, result) => {
+      if (!timeoutError && result?.ok) {
+        if (result.message) addChatMessage(result.message);
+        return;
+      }
+
+      const currentMessage = useTripStore.getState().chatMessages.find(
+        (message) => message.clientTempId === clientTempId
+      );
+      if (currentMessage && !currentMessage.pending) return;
+
+      addChatMessage({
+        id: clientTempId,
+        clientTempId,
+        userId: user?.id,
+        userName: user?.name || 'You',
+        text,
+        createdAt,
+        pending: false,
+        failed: true
+      });
+      setSendError(result?.error || 'Message could not be sent. Please try again.');
+    });
     setDraft('');
   };
 
@@ -72,11 +103,11 @@ export function ChatPanel() {
           const isMine = message.userId === user?.id;
           return (
             <div key={message.id} className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}>
-              <div className={`max-w-[82%] rounded-2xl px-3 py-2 ${isMine ? 'bg-[#1a73e8] text-white rounded-br-sm' : 'bg-[#f1f3f4] text-[#202124] rounded-bl-sm'} ${message.pending ? 'opacity-75' : ''}`}>
+              <div className={`max-w-[82%] rounded-2xl px-3 py-2 ${isMine ? 'bg-[#1a73e8] text-white rounded-br-sm' : 'bg-[#f1f3f4] text-[#202124] rounded-bl-sm'} ${message.pending || message.failed ? 'opacity-75' : ''}`}>
                 {!isMine && <p className="text-[10px] font-bold text-[#1a73e8] mb-0.5">{message.userName}</p>}
                 <p className="text-xs leading-5 break-words">{message.text}</p>
                 <p className={`text-[9px] mt-1 tabular-nums ${isMine ? 'text-blue-100' : 'text-[#80868b]'}`}>
-                  {message.pending ? 'Sending…' : new Date(message.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+                  {message.pending ? 'Sending…' : message.failed ? 'Not sent' : new Date(message.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
                 </p>
               </div>
             </div>
@@ -97,6 +128,7 @@ export function ChatPanel() {
           <Send className="w-4 h-4" />
         </button>
       </form>
+      {sendError && <p role="alert" className="px-3 pb-2 text-xs text-[#D93025]">{sendError}</p>}
     </div>
   );
 }

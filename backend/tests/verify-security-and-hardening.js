@@ -176,9 +176,16 @@ async function run() {
   // Kick User B from group_members
   db.tables.delete('group_members', m => m.group_id === groupA.id && m.user_id === userB.id);
   const chatCountBefore = db.tables.get('chat_messages').length;
-  mockSocketB._h['chat:send']({ tripId: tripA.id, text: 'I was kicked!' });
+  let rejectedChatAck = null;
+  mockSocketB._h['chat:send'](
+    { tripId: tripA.id, text: 'I was kicked!' },
+    (result) => { rejectedChatAck = result; }
+  );
   const chatCountAfter = db.tables.get('chat_messages').length;
-  assert(chatCountAfter === chatCountBefore, 'Kicked user cannot send chat:send messages on open socket');
+  assert(
+    chatCountAfter === chatCountBefore && rejectedChatAck?.ok === false,
+    'Kicked user cannot send chat:send messages and receives a rejection acknowledgement'
+  );
 
   await mockSocketB._h['location:update']({ tripId: tripA.id, latitude: 28.6, longitude: 77.2, timestamp: Date.now() });
   const unauthErr = emittedB.find(e => e.ev === 'error' && e.p?.message?.includes('Unauthorized'));

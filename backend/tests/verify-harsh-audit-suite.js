@@ -473,6 +473,17 @@ async function runHarshSuite() {
   await ownerSock2._handlers['trip:join']({ tripId: kickTrip.id });
   await bobSock._handlers['trip:join']({ tripId: kickTrip.id });
 
+  let chatAck = null;
+  await ownerSock2._handlers['chat:send'](
+    { tripId: kickTrip.id, text: 'Meet at the next stop', clientTempId: 'temp-chat-test' },
+    (result) => { chatAck = result; }
+  );
+  assert(
+    chatAck?.ok === true &&
+      bobSock._delivered.some(e => e.event === 'chat:message' && e.payload.text === 'Meet at the next stop'),
+    'Authorized chat message is acknowledged and broadcast to other trip members'
+  );
+
   // Clear initial join deliveries
   bobSock._delivered.length = 0;
   bobSock._emitted.length = 0;
