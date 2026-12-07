@@ -11,6 +11,10 @@ GroupRoute is a production-grade full-stack platform for group road trips and co
 - 📜 **Live Trip Timeline**: Chronological real-time travel feed of stops, separation alerts, SOS alerts, and progress.
 - 🎮 **Developer Simulation Mode**: Multi-agent interactive simulator (5 travelers on Delhi $\rightarrow$ Manali highway) gated by `DEMO_MODE=true` / `VITE_DEMO_MODE=true`.
 
+🌐 Live Demo
+
+Try GroupRoute here: https://groute-tau.vercel.app/
+
 ---
 
 ## 1. System Architecture
